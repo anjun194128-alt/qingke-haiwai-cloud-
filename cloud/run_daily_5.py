@@ -409,8 +409,57 @@ def search_wikimedia_image(query: str, used_hashes: set[str]) -> tuple[bytes | N
     return None, ""
 
 
+def humanize_article_md(md_text: str, topic: dict) -> str:
+    """第二阶段跨模型去 AI 指纹重写（不同模型家族 + 高温度，打破豆腐块段长与对称句式）。"""
+    api_key = load_env_key("POLLINATIONS_API_KEY")
+    if not api_key:
+        return md_text
+    sys_p = (
+        "你是做了十年科技商业报道的老编辑。现在把下面这篇草稿彻底改成真正像真人自己敲出来的文章，目标是真实第三方 AIGC 检测率压到 5% 以下。\n"
+        "硬性要求：\n"
+        "1. 严禁删改任何已核实的事实、数字、日期、机构名、来源，也严禁编造新数据；保留全部 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## ` 小标题、`[[Y]]...[[/Y]]`（10-14处）和 `[[O]]...[[/O]]`（12-16处）。\n"
+        "2. 彻底打破「每段 80-100 字三句一段」的豆腐块节奏：把相关联的段落合并成 180-260 字的扎实长段（算账、拆逻辑、讲具体场景），同时穿插 2-3 个 25-45 字的直白短句段，让段落长短落差极大（标准差 > 35 字）。\n"
+        "3. 彻底清零所有对称翻案句：删光或改写所有「不是A而是B」「不在A在B」「而不只是」「不再是…而是…」「从…变成…」「其实是…不是…」，改成直来直去的日常中文大白话。\n"
+        "4. 彻底清零 AI 专栏提词器段首：严禁「这两天」「别把这事当成」「真正被冲击」「举个具体例子」「再看国内」「底子也够厚」「合规是另一道坎」「换个角度看」「还有一层」「别被参数带偏」「对创业者来说」「先说最实际的」「普通用户这边」。直接切进主语和事情本身。\n"
+        "5. 保留鲜明立场（至少 3 处自然观点句，如「按我看」「账算到这里」「坦白说」「我更倾向」「最实在的做法」），骑墙词（一方面/另一方面/有待观察/别急着/你觉得）必须为 0。\n"
+        "只输出重写后的完整 markdown 正文，不要任何解释。"
+    )
+    for model in ("moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017", "openai/gpt-6.2-astra"):
+        payload = {
+            "model": model,
+            "temperature": 0.92,
+            "messages": [
+                {"role": "system", "content": sys_p},
+                {"role": "user", "content": f"主题：{topic.get('event', '')}\n\n待彻底重写的原稿：\n\n{md_text}"},
+            ],
+        }
+        req = urllib.request.Request(
+            "https://gen.pollinations.ai/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "qingke-cloud/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                out = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+                if len(out) > 1200 and "[[IMG1]]" in out and "[[COMIC]]" in out:
+                    print(f"[HUMANIZE] OK model={model} chars={len(out)}", flush=True)
+                    return out
+        except Exception as e:
+            print(f"[HUMANIZE WARN] {model}: {e}", flush=True)
+    return md_text
+
+
 def build_comic_with_captions(base_img: Path, out_img: Path, captions: list[str]) -> None:
-    im = Image.open(base_img).convert("RGB").resize((900, 900), Image.Resampling.LANCZOS)
+    raw_im = Image.open(base_img).convert("RGB")
+    # 裁掉底边 4% 防 AI 模型偶发在右下角生成伪水印字样
+    rw, rh = raw_im.size
+    raw_im = raw_im.crop((0, 0, rw, int(rh * 0.96)))
+    im = raw_im.resize((900, 900), Image.Resampling.LANCZOS)
     canvas = Image.new("RGB", (900, 960), (255, 255, 255))
     draw = ImageDraw.Draw(canvas)
     font_paths = [
@@ -506,6 +555,8 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     spec: dict = {}
     for attempt in range(1, 6):
         spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback)
+        # 第二阶段：跨模型去 AI 指纹重写
+        spec["article_md"] = humanize_article_md(spec["article_md"], topic)
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],
@@ -590,16 +641,17 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             }
     (art_dir / "image-map.json").write_text(json.dumps(image_map, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 四格漫画（Pollinations 云端 AI 生图 + PIL 黄底黑字）
+    # 四格漫画（Pollinations 云端 AI 生图：优先 z-image-turbo 无气泡无文字 + PIL 黄底黑字）
     comic_raw = art_dir / "imgs" / "raw" / "comic-base.png"
-    comic_prompt = spec.get("comic_prompt") or (
-        "2x2 four-panel cute Q-version flat vector tech comic, ZERO text, no letters, no numbers, "
-        "clear white grid borders, office worker reacting to breaking AI news"
+    comic_prompt = (
+        (spec.get("comic_prompt") or "2x2 four-panel cute Q-version flat vector tech comic, office worker reacting to AI")
+        + ", pure silent pantomime illustration, strictly NO speech bubbles, NO text, NO letters, NO English words, NO signature, NO watermark, clean white borders"
     )
     subprocess.run(
         [
             sys.executable, str(AWS_DIR / "pollinations_gen.py"),
-            "--mode", "comic", "--prompt", comic_prompt,
+            "--mode", "comic", "--model", "tongyi-mai/z-image-turbo",
+            "--prompt", comic_prompt,
             "--out", str(comic_raw), "--width", "1024", "--height", "1024",
         ],
         check=True,

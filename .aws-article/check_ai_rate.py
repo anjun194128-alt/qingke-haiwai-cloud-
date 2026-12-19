@@ -224,6 +224,40 @@ def analyze_article(article_dir: Path) -> dict:
         score += pen
         findings.append(f"相邻段落同句首 {dup_starts} 处 +{pen:.1f}%")
 
+    # 7. 2026-12-19 新增：豆腐块段长均匀度检测（真实第三方检测器高敏信号）
+    para_lens = [len(p) for p in paras]
+    if len(para_lens) >= 8:
+        p_std = statistics.pstdev(para_lens)
+        mid_block = sum(1 for l in para_lens if 65 <= l <= 125) / len(para_lens)
+        if p_std < 28.0:
+            pen = min(16.0, (28.0 - p_std) * 0.7)
+            score += pen
+            findings.append(f"豆腐块整齐分段（段长标准差仅 {p_std:.1f} < 28，缺乏大长段与短段落差）+{pen:.1f}%")
+        if mid_block > 0.65:
+            pen = min(12.0, (mid_block - 0.65) * 35.0)
+            score += pen
+            findings.append(f"中等段（65-125字）扎堆占比 {mid_block:.0%} > 65%（典型AI三句一段）+{pen:.1f}%")
+
+    # 8. 2026-12-19 新增：对称翻案/对比句式高频检测（不是A而是B / 不在A在B / 从A变成B / 而不是）
+    pat_contrast = re.compile(
+        r"(?:不在[^，。；！？\n]{1,14}[，,]\s*在|而不是|而不只是|不再是[^，。；！？\n]{1,16}[，,]?\s*而是|从[^，。；！？\n]{1,12}变成|其实是[^，。；！？\n]{1,14}[，,]\s*不是)"
+    )
+    n_contrast = len(pat_contrast.findall(full_text))
+    if n_contrast > 1:
+        pen = (n_contrast - 1) * 4.5
+        score += pen
+        findings.append(f"AI 高敏对称翻案/对比句式（不在…在…/而不是/从…变成…）命中 {n_contrast} 处（上限 1）+{pen:.1f}%")
+
+    # 9. 2026-12-19 新增：专栏提词器段首检测
+    pat_col_lead = re.compile(
+        r"^(?:这两天|别把这事当成|真正被冲击|举个具体例子|再看国内|底子也够厚|合规是另一道坎|换个角度看|还有一层|别被参数带偏|对创业者来说|先说最实际的|普通用户这边|换句话讲|回到国内|从行业来看|客观来看)"
+    )
+    col_leads = [p[:10] for p in paras if pat_col_lead.search(p)]
+    if col_leads:
+        pen = len(col_leads) * 3.0
+        score += pen
+        findings.append(f"AI 专栏提词器段首 {len(col_leads)} 处（{', '.join(col_leads[:5])}）+{pen:.1f}%")
+
     est_rate = round(min(99.0, score), 2)
     passed = est_rate < 5.0
     return {
