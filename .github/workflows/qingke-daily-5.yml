@@ -1,9 +1,9 @@
-name: 倾刻海外每日5篇（云端定时）
+name: 倾刻海外每日5篇（云端凌晨5点定时）
 
 on:
   schedule:
-    # UTC 01:00 = 北京时间（Asia/Shanghai）每天 09:00
-    - cron: '0 1 * * *'
+    # UTC 21:00 = 北京时间（Asia/Shanghai）次日凌晨 05:00
+    - cron: '0 21 * * *'
   workflow_dispatch:
     inputs:
       count:

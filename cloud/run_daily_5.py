@@ -272,16 +272,71 @@ def select_topics(candidates: list[dict], history_titles: list[str], count: int,
     return (obj.get("topics") or [])[:count]
 
 
-def draft_article_spec(topic: dict, today_str: str, feedback: str = "") -> dict:
+OPENING_STYLES = [
+    "【开篇切口：算一笔具体硬账】不要从新闻通稿背景写起，第一段直接算成本账/时间账/人力账，用具体数字把这件事对普通人钱包或岗位的影响拍在桌面上。",
+    "【开篇切口：反差现场切入】先抛一个反常识的行业细节或一线从业者遇到的真实尴尬场面，再引出今天这个海外事件，绝不写「近日，某公司发布了…」。",
+    "【开篇切口：直接亮底牌下判断】第一段就亮出你对这件事最核心的判断，告诉读者市场上大多数人看错了哪一点，然后再用海外事实和国内数据一层层拆开证明。",
+    "【开篇切口：历史对照切入】把今天的新变化和两三年前某个大家亲身经历过的技术/行业拐点做直接对照，让读者一眼看懂这次到底哪里不一样。",
+    "【开篇切口：岗位/业务场景代入】直接从国内某个具体岗位（产品、运营、开发、跨境卖家、中小企业主）的日常工作流切入，讲清楚这个变化明天会怎么改写他们的做法。",
+]
+
+VIEW_MARKERS = [
+    "我的判断", "我的结论", "结论很简单", "我的做法", "我的答案",
+    "我的选择", "本质就是", "别被", "说白了",
+    "按我看", "在我看来", "真要我说", "账算到这里", "问题就在",
+    "别指望", "我宁可", "说到底", "我更倾向", "坦白说",
+    "直接给结论", "别当真", "这事没必要", "最该盯的是", "最实在的做法",
+]
+
+FENCE_WORDS = [
+    "一方面", "另一方面", "有待观察", "别急着信", "两边都有道理",
+    "不荐股", "只有跑了才知道", "长期并存", "哪边更重", "摸着走",
+    "你觉得", "你选哪个", "别急着", "通常出现在", "挺说明问题",
+    "大致就是", "会长期并存", "评论区说说你的立场",
+]
+
+
+def check_viewpoint_single(md_path: Path) -> tuple[int, str]:
+    t = md_path.read_text(encoding="utf-8")
+    body = "\n".join(l for l in t.split("\n") if not l.strip().startswith('<p class="caption">'))
+    n = sum(body.count(w) for w in VIEW_MARKERS)
+    hit = [w for w in FENCE_WORDS if w in body]
+    issues = []
+    if n < 3:
+        issues.append(f"明确立场判断仅 {n} 处（必须 >=3，自然使用：按我看/账算到这里/坦白说/我更倾向/最该盯的是/最实在的做法/问题就在）")
+    if hit:
+        issues.append(f"命中骑墙词 {hit}（必须全部删除，改为明确结论）")
+    if issues:
+        return 2, "; ".join(issues)
+    return 0, f"PASS（立场判断 {n} 处，骑墙词 0）"
+
+
+def check_account_isolation_cloud(batch_dir: Path) -> tuple[int, str]:
+    forbidden = ["AI商业增长实验室", "贾维斯", "wxcd2ab79ef1d454a8"]
+    bad = []
+    for p in batch_dir.rglob("*"):
+        if p.is_file() and p.suffix.lower() in (".md", ".html", ".yaml", ".json"):
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for w in forbidden:
+                if w in txt:
+                    bad.append(f"{p.name} 含禁词 {w}")
+    if bad:
+        return 2, "; ".join(bad)
+    return 0, "PASS（零账号2标识，署名与名片均为倾刻海外）"
+
+
+def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback: str = "") -> dict:
+    opening_guide = OPENING_STYLES[style_idx % len(OPENING_STYLES)]
     sys_p = (
-        "你是资深科技商业专栏作者，为公众号「倾刻海外」撰写真人手写原创文章。"
-        "你必须严格遵守：\n"
-        "1. 真人手写自然段，每段 2-4 句、65-150 字，长短句自然交错（绝不一句一段，单句短段占比 <25%），AI 率必须低于 5%。\n"
-        "2. 严禁 AI 模板腔与高频词：禁止使用「翻译成人话」「先把三件事讲清楚」「先说结论」「值得注意的是」「不可否认」「毋庸置疑」「显而易见」「不难发现」「由此可见」「综上所述」「总而言之」「归根结底」「换句话说」「一言以蔽之」「某种程度上」「长远来看」「拭目以待」「双刃剑」「赋能」「闭环」「抓手」「底层逻辑」「降维打击」「这就是为什么」「这意味着」「这说明」「重塑」「范式」「赛道」「痛点」「破局」「一方面…另一方面」「有待观察」「两边都有道理」「第一，…第二，…第三，…」「不是A，不是B，而是C」。\n"
-        "3. 直接下判断：全文至少 3 句明确立场判断（例如「我的判断很明确」「这件事看透了其实很简单」「别被表面参数带偏了」「换作我来做选择」），落到具体事实与数字上，不和稀泥。\n"
-        "4. 读者相关性：开头 3 段内必须点出「这跟你/你的饭碗/你的钱包有什么关系」；中段独立一节讲国内对应现状与国内官方/权威机构公开数据（写清机构名，不编造假数据，只引真实常识或公开口径）；文末必须有 `## 这对普通人意味着什么` 段落，给出具体可执行动作，并给出你自己的 A/B 站队答案。\n"
-        "5. 排版标记：正文纯中文 CJK 1850-2150 字；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不得写 `# ` 一级标题，不得手写原创声明，不得放 emoji；在合适段落间放入 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放入 `[[COMIC]]`。\n"
-        "6. 标题三规则：正式标题必须同时含热点词 + 强钩子（如 却/居然/背后/真相/反而/暴涨/连夜）+ 普通人利益指向词（你/你的/工资/饭碗/手机/钱包/账号/免费/涨价）；提供 16 条候选标题（含 ≥4 条普通人视角变体）；两行封面钩子各 5-10 字、零标点、无复杂难字。\n"
+        "你是资深海外科技与商业一线观察者，为公众号「倾刻海外」撰写真人手写原创深度干货文章。"
+        "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」，严格遵守以下 7 条铁令：\n"
+        "1. 【手写原创与 AI 率严格 < 5%】必须用真人自然段写作，每段 2-4 句、70-150 字，长短句剧烈交错（有 10 字短断句，也有 45 字长推理句，句长变异系数 CV>=0.40；单句短段占比必须 <25%）。\n"
+        "2. 【零 AI 腔黑名单】严禁出现任何以下词句：翻译成人话、先把三件事讲清楚、先说结论、值得注意的是、不可否认、毋庸置疑、显而易见、不难发现、由此可见、综上所述、总而言之、归根结底、换句话说、换言之、一言以蔽之、某种程度上、从某种意义上、长远来看、拭目以待、双刃剑、不容小觑、前所未有、里程碑、赋能、闭环、抓手、底层逻辑、降维打击、护城河、这就是为什么、这意味着、这说明、让我们、深刻改变、重塑、重构、生态、范式、倒逼、赛道、痛点、破局；严禁「第一，…第二，…第三，…」「不是A，不是B，而是C」否定三连和对称警句。\n"
+        "3. 【明确观点、零和稀泥】每个小标题下都要有自己的独立判断，全文自然融入 >=4 处明确立场句（可使用「按我看」「账算到这里」「坦白说」「我更倾向」「问题就在」「最该盯的是」「最实在的做法」「别指望」「直接给结论」等自然手写口吻），且**骑墙词必须为 0**（严禁：一方面、另一方面、有待观察、别急着信、两边都有道理、你觉得、你选哪个、别急着、长期并存、大致就是）。\n"
+        "4. 【硬干货密度】不能只复述发布会或新闻！必须拆出至少 2 项硬干货：技术/产品底层到底改了什么机制、背后的商业账/成本结构怎么算、具体有哪些适用边界和坑、或者普通团队/个人能直接照抄的 3 步实操动作清单。\n"
+        f"5. 【反流水线开篇】{opening_guide}\n"
+        "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
+        "7. 【排版与标记】纯中文 CJK 1850-2150 字；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
         "只返回严格 JSON。"
     )
     fb_block = f"\n【上一轮门禁未通过，请逐条修正】\n{feedback}\n" if feedback else ""
@@ -440,7 +495,7 @@ def run_gate(script: Path, target: Path) -> tuple[int, str]:
     return p.returncode, (p.stdout + "\n" + p.stderr).strip()
 
 
-def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str]) -> tuple[Path, dict]:
+def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str], style_idx: int = 0) -> tuple[Path, dict]:
     slug = re.sub(r"[^a-z0-9\-]", "", topic["slug"].lower())
     if not slug.startswith(today_str):
         slug = f"{today_str}-{slug}"
@@ -449,8 +504,8 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
 
     feedback = ""
     spec: dict = {}
-    for attempt in range(1, 4):
-        spec = draft_article_spec(topic, today_str, feedback=feedback)
+    for attempt in range(1, 6):
+        spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback)
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],
@@ -474,12 +529,19 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         (art_dir / "topic-card.md").write_text("\n".join(tc_lines) + "\n", encoding="utf-8")
 
         rc_ai, out_ai = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
-        rc_vp, out_vp = run_gate(AWS_DIR / "check_viewpoint.py", art_dir)
-        if rc_ai == 0 and rc_vp == 0:
-            print(f"[WRITE PASS] {slug} 第{attempt}轮通过 AI 率(<5%)与直接观点门禁", flush=True)
+        rc_vp, out_vp = check_viewpoint_single(art_dir / "article.md")
+        cjk_len = len(re.findall(r"[\u4e00-\u9fff]", spec["article_md"]))
+        rc_len = 0 if 1750 <= cjk_len <= 2350 else 2
+        if rc_ai == 0 and rc_vp == 0 and rc_len == 0:
+            print(f"[WRITE PASS] {slug} 第{attempt}轮通过 AI率(<5%) + 明确观点({out_vp}) + 字数({cjk_len})", flush=True)
             break
-        feedback = f"AI率门禁(rc={rc_ai}):\n{out_ai}\n观点门禁(rc={rc_vp}):\n{out_vp}"
-        print(f"[WRITE RETRY] {slug} 第{attempt}轮需重写:\n{feedback[:400]}", flush=True)
+        feedback = (
+            f"AI率门禁(rc={rc_ai}):\n{out_ai}\n"
+            f"直接观点门禁(rc={rc_vp}): {out_vp}\n"
+            f"正文字数(当前 {cjk_len} 字，目标 1850-2150 字)\n"
+            "请彻底改写为真人手写干货风格，严禁流水线套话，确保 AI 率 < 5%、明确观点 >=4 处、骑墙词 0。"
+        )
+        print(f"[WRITE RETRY] {slug} 第{attempt}轮需重写:\n{feedback[:450]}", flush=True)
 
     # 采集 12 张配图（Wikimedia Commons 真实图优先，缺失则用云端示意图兜底并如实标注）
     image_map = {}
@@ -570,23 +632,31 @@ def main() -> int:
 
     used_hashes: set[str] = set()
     produced = []
-    for t in topics:
-        art_dir, spec = process_one_article(batch_dir, t, today_str, used_hashes)
+    for idx, t in enumerate(topics):
+        art_dir, spec = process_one_article(batch_dir, t, today_str, used_hashes, style_idx=idx)
         produced.append((art_dir, spec))
 
     # 组装 HTML
     subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "assemble.py"), str(batch_dir)], check=True)
 
-    # 跑核心门禁
+    # 跑全量硬门禁（任一 BLOCK 禁止上传草稿箱）
     gate_report = []
-    for g in ("check_ai_rate.py", "check_layout_account1.py", "check_viewpoint.py", "check_account_separation.py"):
+    for g in ("check_ai_rate.py", "check_layout_account1.py", "check_viewpoint.py"):
         rc, out = run_gate(AWS_DIR / g, batch_dir)
         gate_report.append((g, rc, out))
         print(f"[GATE] {g} rc={rc}", flush=True)
+    rc_iso, out_iso = check_account_isolation_cloud(batch_dir)
+    gate_report.append(("check_account_isolation_cloud", rc_iso, out_iso))
+    print(f"[GATE] check_account_isolation_cloud rc={rc_iso} {out_iso}", flush=True)
 
-    # 上传草稿箱（published=false，绝不群发）
+    all_gates_pass = all(rc == 0 for _, rc, _ in gate_report)
+
+    # 上传草稿箱（仅全门禁 PASS 才上传；published=false，绝不群发）
     upload_status = "SKIPPED (dry-run)"
-    if not args.dry_run:
+    if not all_gates_pass:
+        upload_status = "BLOCKED (门禁未全过，拒绝带病入箱)"
+        print("[BLOCK] 存在门禁未通过项，本次拒绝上传草稿箱！", flush=True)
+    elif not args.dry_run:
         res = subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "upload_drafts.py"), str(batch_dir)], capture_output=True, text=True)
         print(res.stdout, flush=True)
         if res.stderr:
