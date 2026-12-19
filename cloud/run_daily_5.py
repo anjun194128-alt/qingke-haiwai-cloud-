@@ -184,11 +184,27 @@ def scan_boards(records_dir: Path) -> list[dict]:
 
 
 def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
+    last_err = None
+    # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
+    gemini_key = load_env_key("GEMINI_API_KEY")
+    if gemini_key:
+        for gm in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemma-4-31b-it"):
+            try:
+                from deai_pipeline import _chat_gemini
+                out = _chat_gemini(gemini_key, gm, system_prompt, user_prompt, temperature=temperature, expect_json=expect_json)
+                if out and out.strip():
+                    print(f"[LLM] OK model=gemini:{gm} chars={len(out)}", flush=True)
+                    return out.strip()
+            except Exception as e:
+                last_err = f"gemini:{gm}: {e}"
+                print(f"[LLM WARN] {last_err}", flush=True)
+                time.sleep(1.5)
+
+    # 2. 兜底走 Pollinations 文本接口
     api_key = load_env_key("POLLINATIONS_API_KEY")
     if not api_key:
-        raise RuntimeError("缺少 POLLINATIONS_API_KEY（请配置 GitHub Secrets 或本地 aws.env）")
+        raise RuntimeError(f"Gemini 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
 
-    last_err = None
     for model in TEXT_MODELS:
         payload: dict = {
             "model": model,

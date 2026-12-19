@@ -12,6 +12,7 @@ cloud/deai_pipeline.py — 账号1「倾刻海外」wechat-writer 七步写作�
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.request
@@ -19,6 +20,56 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WW_DIR = REPO_ROOT / "wechat-writer"
+
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-flash-latest",
+    "gemma-4-31b-it",
+]
+
+
+def _get_gemini_key() -> str:
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if k:
+        return k
+    env_file = REPO_ROOT / "aws.env"
+    if env_file.exists():
+        for ln in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = ln.strip()
+            if s and not s.startswith("#") and "=" in s:
+                ek, ev = s.split("=", 1)
+                if ek.strip() == "GEMINI_API_KEY":
+                    return ev.strip().strip('"').strip("'")
+    return ""
+
+
+def _chat_gemini(gemini_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.85, expect_json: bool = False) -> str:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
+    gen_cfg: dict = {"temperature": temperature}
+    if expect_json and not model.startswith("gemma"):
+        gen_cfg["responseMimeType"] = "application/json"
+    if model.startswith("gemma"):
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
+            "generationConfig": gen_cfg,
+        }
+    else:
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "qingke-wechat-writer/2.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as r:
+        obj = json.loads(r.read().decode("utf-8"))
+        parts = obj["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
 
 
 def _read_ww(rel: str) -> str:
@@ -68,15 +119,31 @@ def _chat(api_key: str, model: str, system_prompt: str, user_prompt: str, temper
 
 def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, user_prompt: str, temperature: float) -> tuple[str, str]:
     last_err = ""
-    for m in models:
-        try:
-            out = _chat(api_key, m, system_prompt, user_prompt, temperature=temperature)
-            if out and len(out) > 80 and "more than your balance" not in out and "enter.pollinations.ai/top-up" not in out:
-                return out, m
-            last_err = f"{m}: balance/short"
-        except Exception as e:
-            last_err = f"{m}: {e}"
-            time.sleep(1.5)
+    # 1. 优先走 Google Gemini / Gemma 免费 API（零余额阻塞）
+    gkey = _get_gemini_key()
+    if gkey:
+        g_list = [m for m in models if m.startswith(("gemini-", "gemma-"))] or GEMINI_MODELS
+        for gm in g_list:
+            try:
+                out = _chat_gemini(gkey, gm, system_prompt, user_prompt, temperature=temperature)
+                if out and len(out) > 60:
+                    return out, f"gemini:{gm}"
+            except Exception as e:
+                last_err = f"gemini:{gm}: {e}"
+                time.sleep(1.0)
+    # 2. 兜底走 Pollinations OpenAI 兼容文本通道
+    if api_key:
+        for m in models:
+            if m.startswith(("gemini-", "gemma-")):
+                continue
+            try:
+                out = _chat(api_key, m, system_prompt, user_prompt, temperature=temperature)
+                if out and len(out) > 80 and "more than your balance" not in out and "enter.pollinations.ai/top-up" not in out:
+                    return out, m
+                last_err = f"{m}: balance/short"
+            except Exception as e:
+                last_err = f"{m}: {e}"
+                time.sleep(1.5)
     raise RuntimeError(f"wechat-writer stage failed: {last_err}")
 
 
@@ -197,10 +264,13 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
 
     # Step 06: 人工化润色（按人设与文风指纹，分段异构模型自然改写，注重留白与思考过程，不编造经历）
     hybrid_models = [
+        "gemini-3.5-flash-lite",
+        "gemma-4-31b-it",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
         "tencent/hy4-flash",
         "z-ai/glm-5.3-flash",
         "minimax/minimax-m3",
-        "deepseek/deepseek-v4.1-flash-1017",
     ]
     s6_sys = (
         "你执行 wechat-writer Step 06【人工化润色】。\n"

@@ -44,6 +44,7 @@ jobs:
 
       - name: 执行倾刻海外云端流水线（仅入草稿箱，绝不群发）
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           WECHAT_1_APPID: ${{ secrets.WECHAT_1_APPID }}
           WECHAT_1_APPSECRET: ${{ secrets.WECHAT_1_APPSECRET }}
