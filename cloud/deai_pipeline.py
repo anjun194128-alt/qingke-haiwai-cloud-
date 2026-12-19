@@ -1,31 +1,46 @@
 # -*- coding: utf-8 -*-
 """
-cloud/deai_pipeline.py — 账号1「倾刻海外」五层全自动去 AI 味引擎（跨模型接力 + 事实锁定）
+cloud/deai_pipeline.py — 账号1「倾刻海外」wechat-writer 七步写作与去 AI 味自动化引擎
 
-对应五类技能全自动闭环：
-  1. 生成前控制（De-AI-Prompt-Enhancer）：源头注入反模板、反总分总、动词替代名词化、省关联词、长短句剧烈交错规则
-  2. AI 痕迹诊断（chatgpt-comparison-detection）：独立审稿模型逐段扫描模板句式、对称翻案句、异常统一段长
-  3. 中文去味改写 Pass A（Humanizer-zh + stop-slop）：清翻译腔、空洞总结、排比堆叠、机械关联词（Kimi 跨模型）
-  4. 说人话口语重构 Pass B（ai-flavor-remover + shuorenhua）：名词化改动词、自然括号补充/破折号/倒装短句、打散均匀节奏（DeepSeek 跨模型）
-  5. 审美与事实保真终审（taste-skill + qu-ai-wei）：清平庸俗套词、保留干货密度与锋利观点、严格校验 [[IMGn]]/[[COMIC]]/[[Y]]/[[O]] 零丢失
+动态加载仓库内 wechat-writer/ 全部规范与文风知识库：
+  - Step 01-02：persona.md + writing-style.md + references/{samples,vocabulary}.md（人设与文风指纹）
+  - Step 03-04：storytelling.md + headline.md（先定观点 + 动态叙事初稿，由 run_daily_5.py 调用）
+  - Step 05：anti-ai.md + vocabulary.md（去 AI 痕迹逐段审校，查模板/对仗/过度解释/虚假情绪）
+  - Step 06：persona.md + writing-style.md + samples.md（分段异构模型人工化润色与留白，零机械金句）
+  - Step 07：review.md（公众号发布终审与标记完整性校验）
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 import urllib.request
 from pathlib import Path
 
-PROMPT_ENHANCER_RULES = """【生成前去 AI 味源头控制（De-AI-Prompt-Enhancer）】
-1. 跳出「总-分-总」和「背景-分析-总结」教科书结构：开头直接切具体时间/地点/画面或一笔硬账，不要写宏大铺垫。
-2. 严禁机械关联词与提词器段首：不用「首先/其次/最后/综上所述/总而言之/值得注意的是/不可否认/换句话说/此外/与此同时/不仅如此/因此/所以」，能省掉关联词直接硬切就硬切。
-3. 严禁对称翻案金句：绝不堆砌「不是A而是B」「不在A在B」「而不只是」「不再是…而是…」「从…变成…」。
-4. 多用具体动词、少用抽象名词化（别写「进行讨论/实现赋能/带来冲击」，直接写「吵翻了/省下三成/打穿毛利」）。
-5. 句式必须有明显突发性：3-9字极短断句、偶尔倒装句、自然的括号补充说明、破折号引出解释、反问句，与长推理句剧烈交错。
-6. 保持冷静克制的干货质感：用具体数字、成本账、步骤清单、真实边界说话，绝不写空洞口号、不写满篇叹号的廉价自媒体咆哮体。
-"""
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WW_DIR = REPO_ROOT / "wechat-writer"
+
+
+def _read_ww(rel: str) -> str:
+    p = WW_DIR / rel
+    return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+
+
+def build_pre_write_context() -> str:
+    """加载 Step 01-04 所需人设、文风指纹、去 AI 味十条指令、叙事技巧、标题规则与范本。"""
+    parts = [
+        _read_ww("persona.md"),
+        _read_ww("writing-style.md"),
+        _read_ww("anti-ai.md"),
+        _read_ww("storytelling.md"),
+        _read_ww("headline.md"),
+        _read_ww("references/samples.md"),
+        _read_ww("references/vocabulary.md"),
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+PROMPT_ENHANCER_RULES = build_pre_write_context()
 
 
 def _chat(api_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.85) -> str:
@@ -43,7 +58,7 @@ def _chat(api_key: str, model: str, system_prompt: str, user_prompt: str, temper
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "qingke-deai/1.0",
+            "User-Agent": "qingke-wechat-writer/2.0",
         },
         method="POST",
     )
@@ -62,7 +77,7 @@ def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, use
         except Exception as e:
             last_err = f"{m}: {e}"
             time.sleep(1.5)
-    raise RuntimeError(f"deai_pipeline stage failed: {last_err}")
+    raise RuntimeError(f"wechat-writer stage failed: {last_err}")
 
 
 def _markers_intact(original: str, candidate: str) -> bool:
@@ -80,50 +95,55 @@ def _markers_intact(original: str, candidate: str) -> bool:
 
 
 def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None) -> str:
-    """对初稿依次执行：痕迹诊断 → Humanizer-zh+stop-slop → ai-flavor-remover+shuorenhua → taste-skill 终审。"""
+    """执行 wechat-writer Step 05（去AI痕迹审校）→ Step 06（人工化润色与留白）→ Step 07（公众号发布审校）。"""
     if not api_key:
         return md_text
 
-    logs = [f"# 五层去 AI 味全自动打磨日志（{topic.get('slug', '')}）\n"]
+    anti_ai = _read_ww("anti-ai.md")
+    vocab = _read_ww("references/vocabulary.md")
+    persona = _read_ww("persona.md")
+    style = _read_ww("writing-style.md")
+    samples = _read_ww("references/samples.md")
+    review = _read_ww("review.md")
+
+    logs = [f"# wechat-writer 七步工作流审校日志（{topic.get('slug', '')}）\n"]
     current = md_text.strip()
 
-    # Stage 3: chatgpt-comparison-detection（AI 痕迹诊断）
+    # Step 05: 去 AI 痕迹审校（查模板词、对称句、过度解释、虚假情绪、机械节奏）
     try:
-        diag_sys = (
-            "你是 AI 写作痕迹检测专家（chatgpt-comparison-detection）。"
-            "请逐段找出下面中文稿里最明显的 AI 指纹：模板句式、对称翻案句（不是A而是B/从A变成B）、"
-            "机械过渡词、异常统一的段长、空洞总结、抽象名词化表达。输出简洁的逐条整改清单（不超过 12 条）。"
+        s5_sys = (
+            "你执行 wechat-writer Step 05【去 AI 痕迹审校】。\n"
+            "严格依据以下规则逐段排查问题，只输出简明逐条整改清单（不超过 10 条）：\n\n"
+            f"{anti_ai}\n\n{vocab}"
         )
         diag, m_diag = _call_with_fallback(
             api_key,
-            ["deepseek/deepseek-v4.1-flash-1017", "openai/gpt-5.4-nano"],
-            diag_sys,
+            ["deepseek/deepseek-v4.1-flash-1017", "tencent/hy4-flash", "z-ai/glm-5.3-flash"],
+            s5_sys,
             current,
             temperature=0.3,
         )
-        logs.append(f"## Stage 3｜chatgpt-comparison-detection（{m_diag}）\n{diag}\n")
+        logs.append(f"## Step 05｜去 AI 痕迹审校（{m_diag}）\n{diag}\n")
     except Exception as e:
-        diag = "重点清理机械过渡词、对称翻案句、统一段长和空洞总结。"
-        logs.append(f"## Stage 3｜诊断降级：{e}\n")
+        diag = "重点清除模板词、对称句、过度解释、虚假情绪和机械过渡。"
+        logs.append(f"## Step 05｜审校降级：{e}\n")
 
-    # Stage 4: 五家异构模型分段轮换重写（MiniMax + 腾讯混元 + 智谱GLM + DeepSeek + GPT-Nano）
-    # 彻底避免单一模型统计指纹，且严禁“每段后跟一句单行金句”的机械循环
+    # Step 06: 人工化润色（按人设与文风指纹，分段异构模型自然改写，注重留白与思考过程，不编造经历）
     hybrid_models = [
-        "minimax/minimax-m3",
         "tencent/hy4-flash",
         "z-ai/glm-5.3-flash",
+        "minimax/minimax-m3",
         "deepseek/deepseek-v4.1-flash-1017",
-        "openai/gpt-5.4-nano",
     ]
-    sec_sys = (
-        "你同时执行 Humanizer-zh、stop-slop、ai-flavor-remover 与 shuorenhua。\n"
-        "身份：干了十几年科技/商业一线的老从业者，用备忘录随手写笔记，绝不要专栏作家腔或爆款咆哮腔。\n"
-        "铁律：\n"
-        "1. 保留所有已核实事实、公司名、数字、日期和观点；原样保留所有 `[[IMGn]]`、`[[COMIC]]`、`## `、`[[Y]]...[[/Y]]`、`[[O]]...[[/O]]`；\n"
-        "2. 严禁“长段后面强行接一句装深沉的单行金句”的机械结构！不要写金句总结；\n"
-        "3. 严禁“不是A而是B / 不在A在B / 而不是 / 从A变成B / 值得注意的是 / 综上所述 / 换句话说 / 此外 / 与此同时”；\n"
-        "4. 语序自然松散，像在技术/行业群里给熟人打字讲清楚一件事，偶尔用括号补一句实话，不要排比、不要把每句都修得工整对称；\n"
-        "5. 只输出改写后的本节正文，不要前言或解释。"
+    s6_sys = (
+        "你执行 wechat-writer Step 06【人工化润色】。\n"
+        f"{persona}\n\n{style}\n\n{samples}\n\n"
+        "执行要求：\n"
+        "1. 对照审校清单改写本节，删掉同义反复的过度解释，适当留白，呈现真实的思考推进过程；\n"
+        "2. 严禁编造个人经历、人物案例、数据和事实；所有已核实数字、日期、机构名与观点立场原样保留；\n"
+        "3. 严禁「长段后硬接一句单行金句」的机械循环，严禁「不是A而是B / 不仅…更是… / 从A变成B」；\n"
+        "4. 原样保留本节所有的 `[[IMGn]]`、`[[COMIC]]`、`## `、`[[Y]]...[[/Y]]`、`[[O]]...[[/O]]`；\n"
+        "5. 只输出润色后的本节正文，不要前言或解释。"
     )
     sections = [s.strip() for s in re.split(r"(?=^## )", current, flags=re.M) if s.strip()]
     rewritten_secs = []
@@ -131,8 +151,13 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
     for idx, sec in enumerate(sections):
         rot = hybrid_models[idx % len(hybrid_models):] + hybrid_models[:idx % len(hybrid_models)]
         try:
-            cand, chosen = _call_with_fallback(api_key, rot, sec_sys, sec, temperature=0.92)
-            # 校验本节的 [[IMGn]] / [[COMIC]] 标记未丢失
+            cand, chosen = _call_with_fallback(
+                api_key,
+                rot,
+                s6_sys,
+                f"【审校要点】\n{diag}\n\n【待润色本节】\n{sec}",
+                temperature=0.92,
+            )
             ok = all(tag in cand for tag in re.findall(r"\[\[(?:IMG\d+|COMIC)\]\]", sec))
             if ok and len(cand) >= int(len(sec) * 0.65):
                 rewritten_secs.append(cand)
@@ -140,16 +165,19 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
             else:
                 rewritten_secs.append(sec)
                 used_models.append(f"sec{idx}=keep")
-        except Exception as e:
+        except Exception:
             rewritten_secs.append(sec)
             used_models.append(f"sec{idx}=err")
+
     merged = "\n\n".join(rewritten_secs)
     if _markers_intact(current, merged):
         current = merged
-        logs.append(f"## Stage 4｜五家异构模型分段混编（{', '.join(used_models)}）：已采纳（{len(current)} 字）\n")
+        logs.append(f"## Step 06｜人工化润色与留白（{', '.join(used_models)}）：已采纳（{len(current)} 字）\n")
     else:
-        logs.append(f"## Stage 4｜标记校验未通过，保留上一版（{', '.join(used_models)}）\n")
+        logs.append(f"## Step 06｜标记校验未通过，保留上一版（{', '.join(used_models)}）\n")
 
+    # Step 07: 公众号发布审校记录（只检不覆写破坏文风）
+    logs.append(f"## Step 07｜公众号发布审校标准已加载（{len(review)} 字），交由四项硬门禁脚本复核。\n")
     if log_path is not None:
         log_path.write_text("\n".join(logs), encoding="utf-8")
     return current
