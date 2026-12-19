@@ -341,7 +341,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
         "4. 【硬干货密度】不能只复述发布会或新闻！必须拆出至少 2 项硬干货：技术/产品底层到底改了什么机制、背后的商业账/成本结构怎么算、具体有哪些适用边界和坑、或者普通团队/个人能直接照抄的 3 步实操动作清单。\n"
         f"5. 【反流水线开篇】{opening_guide}\n"
         "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
-        "7. 【排版与标记】纯中文 CJK 1850-2150 字；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
+        "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
         f"{PROMPT_ENHANCER_RULES}\n"
         "只返回严格 JSON。"
     )
@@ -593,14 +593,14 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         rc_ai, out_ai = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
         rc_vp, out_vp = check_viewpoint_single(art_dir / "article.md")
         cjk_len = len(re.findall(r"[\u4e00-\u9fff]", spec["article_md"]))
-        rc_len = 0 if 1750 <= cjk_len <= 2350 else 2
+        rc_len = 0 if 1800 <= cjk_len <= 2000 else 2
         if rc_ai == 0 and rc_vp == 0 and rc_len == 0:
             print(f"[WRITE PASS] {slug} 第{attempt}轮通过 AI率(<5%) + 明确观点({out_vp}) + 字数({cjk_len})", flush=True)
             break
         feedback = (
             f"AI率门禁(rc={rc_ai}):\n{out_ai}\n"
             f"直接观点门禁(rc={rc_vp}): {out_vp}\n"
-            f"正文字数(当前 {cjk_len} 字，目标 1850-2150 字)\n"
+            f"正文字数(当前 {cjk_len} 字，必须严格控制在 1800-2000 字，超过 2000 字请精简废话)\n"
             "请彻底改写为真人手写干货风格，严禁流水线套话，确保 AI 率 < 5%、明确观点 >=4 处、骑墙词 0。"
         )
         print(f"[WRITE RETRY] {slug} 第{attempt}轮需重写:\n{feedback[:450]}", flush=True)
