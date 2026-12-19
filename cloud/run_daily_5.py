@@ -32,6 +32,8 @@ from pathlib import Path
 import yaml
 from PIL import Image, ImageDraw, ImageFont
 
+from deai_pipeline import PROMPT_ENHANCER_RULES, run_five_stage_deai
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AWS_DIR = REPO_ROOT / ".aws-article"
 HISTORY_PATH = REPO_ROOT / "history" / "published_topics.json"
@@ -337,6 +339,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
         f"5. 【反流水线开篇】{opening_guide}\n"
         "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
         "7. 【排版与标记】纯中文 CJK 1850-2150 字；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
+        f"{PROMPT_ENHANCER_RULES}\n"
         "只返回严格 JSON。"
     )
     fb_block = f"\n【上一轮门禁未通过，请逐条修正】\n{feedback}\n" if feedback else ""
@@ -555,8 +558,13 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     spec: dict = {}
     for attempt in range(1, 6):
         spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback)
-        # 第二阶段：跨模型去 AI 指纹重写
-        spec["article_md"] = humanize_article_md(spec["article_md"], topic)
+        # 五层全自动去 AI 味引擎（痕迹诊断 → Humanizer-zh+stop-slop → ai-flavor-remover+shuorenhua → taste-skill）
+        spec["article_md"] = run_five_stage_deai(
+            spec["article_md"],
+            topic,
+            api_key=load_env_key("POLLINATIONS_API_KEY"),
+            log_path=art_dir / f"humanizer-log-r{attempt}.md",
+        )
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],
