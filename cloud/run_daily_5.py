@@ -40,10 +40,12 @@ HISTORY_PATH = REPO_ROOT / "history" / "published_topics.json"
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
 
 TEXT_MODELS = [
-    "openai/gpt-6.2-astra",
+    "minimax/minimax-m3",
     "deepseek/deepseek-v4.1-flash-1017",
-    "moonshotai/kimi-k3.1-pro",
+    "tencent/hy4-flash",
+    "z-ai/glm-5.3-flash",
     "openai/gpt-5.4-nano",
+    "openai/gpt-6.2-astra",
 ]
 
 
@@ -213,9 +215,10 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
             with urllib.request.urlopen(req, timeout=180) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
                 content = obj["choices"][0]["message"]["content"]
-                if content and content.strip():
+                if content and content.strip() and "more than your balance" not in content and "enter.pollinations.ai/top-up" not in content:
                     print(f"[LLM] OK model={model} chars={len(content)}", flush=True)
                     return content.strip()
+                last_err = f"{model}: balance/empty response"
         except Exception as e:
             last_err = f"{model}: {e}"
             print(f"[LLM WARN] {last_err}", flush=True)

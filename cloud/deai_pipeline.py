@@ -56,8 +56,9 @@ def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, use
     for m in models:
         try:
             out = _chat(api_key, m, system_prompt, user_prompt, temperature=temperature)
-            if out and len(out) > 200:
+            if out and len(out) > 80 and "more than your balance" not in out and "enter.pollinations.ai/top-up" not in out:
                 return out, m
+            last_err = f"{m}: balance/short"
         except Exception as e:
             last_err = f"{m}: {e}"
             time.sleep(1.5)
@@ -105,78 +106,49 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
         diag = "重点清理机械过渡词、对称翻案句、统一段长和空洞总结。"
         logs.append(f"## Stage 3｜诊断降级：{e}\n")
 
-    # Stage 4A: Humanizer-zh + stop-slop（跨模型 Kimi）
-    try:
-        s4a_sys = (
-            "你同时执行 Humanizer-zh 与 stop-slop 两个中文去 AI 味技能。\n"
-            "任务：对照诊断清单彻底重构稿件，清除翻译腔、排比堆叠、空洞铺垫、假装深刻的总结、"
-            "「不是A而是B / 不在A在B / 从A变成B」对称句以及「首先/其次/因此/此外/值得注意的是」等机械衔接。\n"
-            "红线：严禁改动任何已核实事实、数字、日期、机构名与观点立场；必须原样保留全部 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## ` 小标题、`[[Y]]...[[/Y]]`（>=10处）和 `[[O]]...[[/O]]`（>=12处）。\n"
-            "只输出改写后的完整 markdown 正文，不要解释。"
-        )
-        cand, m_4a = _call_with_fallback(
-            api_key,
-            ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"],
-            s4a_sys,
-            f"【诊断清单】\n{diag}\n\n【原稿】\n{current}",
-            temperature=0.9,
-        )
-        if _markers_intact(current, cand):
-            current = cand
-            logs.append(f"## Stage 4A｜Humanizer-zh + stop-slop（{m_4a}）：已采纳（{len(current)} 字）\n")
-        else:
-            logs.append(f"## Stage 4A｜{m_4a} 输出缺失标记，保留上一版\n")
-    except Exception as e:
-        logs.append(f"## Stage 4A 跳过：{e}\n")
-
-    # Stage 4B: ai-flavor-remover + shuorenhua（跨模型 DeepSeek，高温度打破统计指纹）
-    try:
-        s4b_sys = (
-            "你同时执行 ai-flavor-remover 与 shuorenhua 两个去味技能。\n"
-            "任务：把文章里还残留的书面腔、抽象名词化表达改成自然直白的人话，彻底打破均匀的句长与段长：\n"
-            "1. 把连贯的干货拆解合并成 160-240 字扎实段落，同时穿插 20-45 字的极短断句段（如白描短句、破折号解释、自然括号补充或反问），拉大长短落差；\n"
-            "2. 省掉段间多余的过渡词，直接切入下一件事；用具体动词代替「进行/实现/带来/呈现」；\n"
-            "3. 保持冷静犀利，不要装熟人咆哮，不要堆叹号和廉价网络梗；保留 >=4 处明确立场判断，骑墙词（一方面/另一方面/有待观察/别急着/你觉得）必须为 0。\n"
-            "红线：事实、数字、来源零篡改；原样保留全部 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## `、`[[Y]]`/`[[O]]`。\n"
-            "只输出完整 markdown 正文。"
-        )
-        cand, m_4b = _call_with_fallback(
-            api_key,
-            ["deepseek/deepseek-v4.1-flash-1017", "moonshotai/kimi-k3.1-pro"],
-            s4b_sys,
-            current,
-            temperature=0.95,
-        )
-        if _markers_intact(current, cand):
-            current = cand
-            logs.append(f"## Stage 4B｜ai-flavor-remover + shuorenhua（{m_4b}）：已采纳（{len(current)} 字）\n")
-        else:
-            logs.append(f"## Stage 4B｜{m_4b} 输出缺失标记，保留上一版\n")
-    except Exception as e:
-        logs.append(f"## Stage 4B 跳过：{e}\n")
-
-    # Stage 5: taste-skill（审美与文风终审，去平庸俗套、保干货锋利度）
-    try:
-        s5_sys = (
-            "你执行 taste-skill 审美与文风终审。\n"
-            "只做克制精修：删掉平庸俗套的形容词、空心收尾句和多余的重复解释，让每一段都有具体信息密度和利落收束；"
-            "不破坏长短句起伏，不重新加回 AI 过渡词和对称金句；事实、数字、来源和全部 `[[IMGn]]`/`[[COMIC]]`/`[[Y]]`/`[[O]]` 原样保留。\n"
-            "只输出终稿 markdown 正文。"
-        )
-        cand, m_5 = _call_with_fallback(
-            api_key,
-            ["openai/gpt-6.2-astra", "moonshotai/kimi-k3.1-pro"],
-            s5_sys,
-            current,
-            temperature=0.75,
-        )
-        if _markers_intact(current, cand):
-            current = cand
-            logs.append(f"## Stage 5｜taste-skill 终审（{m_5}）：已采纳（{len(current)} 字）\n")
-        else:
-            logs.append(f"## Stage 5｜{m_5} 输出缺失标记，保留上一版\n")
-    except Exception as e:
-        logs.append(f"## Stage 5 跳过：{e}\n")
+    # Stage 4: 五家异构模型分段轮换重写（MiniMax + 腾讯混元 + 智谱GLM + DeepSeek + GPT-Nano）
+    # 彻底避免单一模型统计指纹，且严禁“每段后跟一句单行金句”的机械循环
+    hybrid_models = [
+        "minimax/minimax-m3",
+        "tencent/hy4-flash",
+        "z-ai/glm-5.3-flash",
+        "deepseek/deepseek-v4.1-flash-1017",
+        "openai/gpt-5.4-nano",
+    ]
+    sec_sys = (
+        "你同时执行 Humanizer-zh、stop-slop、ai-flavor-remover 与 shuorenhua。\n"
+        "身份：干了十几年科技/商业一线的老从业者，用备忘录随手写笔记，绝不要专栏作家腔或爆款咆哮腔。\n"
+        "铁律：\n"
+        "1. 保留所有已核实事实、公司名、数字、日期和观点；原样保留所有 `[[IMGn]]`、`[[COMIC]]`、`## `、`[[Y]]...[[/Y]]`、`[[O]]...[[/O]]`；\n"
+        "2. 严禁“长段后面强行接一句装深沉的单行金句”的机械结构！不要写金句总结；\n"
+        "3. 严禁“不是A而是B / 不在A在B / 而不是 / 从A变成B / 值得注意的是 / 综上所述 / 换句话说 / 此外 / 与此同时”；\n"
+        "4. 语序自然松散，像在技术/行业群里给熟人打字讲清楚一件事，偶尔用括号补一句实话，不要排比、不要把每句都修得工整对称；\n"
+        "5. 只输出改写后的本节正文，不要前言或解释。"
+    )
+    sections = [s.strip() for s in re.split(r"(?=^## )", current, flags=re.M) if s.strip()]
+    rewritten_secs = []
+    used_models = []
+    for idx, sec in enumerate(sections):
+        rot = hybrid_models[idx % len(hybrid_models):] + hybrid_models[:idx % len(hybrid_models)]
+        try:
+            cand, chosen = _call_with_fallback(api_key, rot, sec_sys, sec, temperature=0.92)
+            # 校验本节的 [[IMGn]] / [[COMIC]] 标记未丢失
+            ok = all(tag in cand for tag in re.findall(r"\[\[(?:IMG\d+|COMIC)\]\]", sec))
+            if ok and len(cand) >= int(len(sec) * 0.65):
+                rewritten_secs.append(cand)
+                used_models.append(f"sec{idx}={chosen}")
+            else:
+                rewritten_secs.append(sec)
+                used_models.append(f"sec{idx}=keep")
+        except Exception as e:
+            rewritten_secs.append(sec)
+            used_models.append(f"sec{idx}=err")
+    merged = "\n\n".join(rewritten_secs)
+    if _markers_intact(current, merged):
+        current = merged
+        logs.append(f"## Stage 4｜五家异构模型分段混编（{', '.join(used_models)}）：已采纳（{len(current)} 字）\n")
+    else:
+        logs.append(f"## Stage 4｜标记校验未通过，保留上一版（{', '.join(used_models)}）\n")
 
     if log_path is not None:
         log_path.write_text("\n".join(logs), encoding="utf-8")
