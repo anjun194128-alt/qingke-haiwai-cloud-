@@ -32,7 +32,7 @@ from pathlib import Path
 import yaml
 from PIL import Image, ImageDraw, ImageFont
 
-from deai_pipeline import PROMPT_ENHANCER_RULES, run_five_stage_deai
+from deai_pipeline import PROMPT_ENHANCER_RULES, build_viewpoint_outline, run_five_stage_deai
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AWS_DIR = REPO_ROOT / ".aws-article"
@@ -557,17 +557,25 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     art_dir = batch_dir / slug
     (art_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
 
-    feedback = ""
+    # Step 03：动笔前独立构建文章观点与叙事切口
+    api_key = load_env_key("POLLINATIONS_API_KEY")
+    viewpoint_plan = build_viewpoint_outline(topic, api_key=api_key, out_path=art_dir / "stage03-viewpoint.md")
+
+    feedback = f"【Step 03 已确立的观点与叙事策划，初稿必须严格围绕此展开】\n{viewpoint_plan}\n" if viewpoint_plan else ""
     spec: dict = {}
     for attempt in range(1, 6):
+        # Step 04：生成自然初稿
         spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback)
-        # 五层全自动去 AI 味引擎（痕迹诊断 → Humanizer-zh+stop-slop → ai-flavor-remover+shuorenhua → taste-skill）
-        spec["article_md"] = run_five_stage_deai(
+        # Step 05-07：去AI痕迹审校 → 人工化润色与留白 → 公众号发布审校（标题/开头/结尾/字数）
+        new_title, new_md = run_five_stage_deai(
             spec["article_md"],
             topic,
-            api_key=load_env_key("POLLINATIONS_API_KEY"),
+            api_key=api_key,
             log_path=art_dir / f"humanizer-log-r{attempt}.md",
+            title=spec["title"],
         )
+        spec["title"] = new_title
+        spec["article_md"] = new_md
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],

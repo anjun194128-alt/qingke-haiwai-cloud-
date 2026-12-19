@@ -94,7 +94,74 @@ def _markers_intact(original: str, candidate: str) -> bool:
     return True
 
 
-def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None) -> str:
+def build_viewpoint_outline(topic: dict, api_key: str, out_path: Path | None = None) -> str:
+    """Step 03【构建文章观点】：动笔前独立形成 3 个核心判断、1 条站队结论与动态叙事切口。"""
+    if not api_key:
+        return ""
+    persona = _read_ww("persona.md")
+    story = _read_ww("storytelling.md")
+    sys_p = (
+        "你执行 wechat-writer Step 03【构建文章观点】。\n"
+        f"{persona}\n\n{story}\n\n"
+        "现在不要写正文！请只围绕这个选题输出一份精炼的《观点与叙事策划单》（300字以内）：\n"
+        "1. 核心独立判断（3 条，每条必须落到具体商业账/技术机制/国内落点，绝不和稀泥）；\n"
+        "2. 明确站队结论（1 句）；\n"
+        "3. 最适合本篇的动态叙事切口（从 5 类中选 1 种，严禁套用“提出问题-分析问题-总结升华”固定模子）；\n"
+        "4. 本文必须拆透的 2 项硬干货要点。"
+    )
+    try:
+        plan, m = _call_with_fallback(
+            api_key,
+            ["deepseek/deepseek-v4.1-flash-1017", "tencent/hy4-flash", "z-ai/glm-5.3-flash"],
+            sys_p,
+            json.dumps(topic, ensure_ascii=False, indent=2),
+            temperature=0.6,
+        )
+        if out_path is not None:
+            out_path.write_text(f"# Step 03 观点与叙事策划（{m}）\n\n{plan}\n", encoding="utf-8")
+        return plan
+    except Exception:
+        return ""
+
+
+def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str, str]:
+    """Step 07【公众号发布审校】：专门优化标题、开头与结尾，并校验 1800-2000 字与标记完整性。"""
+    if not api_key:
+        return title, md_text, "skipped"
+    headline_rule = _read_ww("headline.md")
+    review_rule = _read_ww("review.md")
+    sys_p = (
+        "你执行 wechat-writer Step 07【公众号发布审校】。\n"
+        f"{headline_rule}\n\n{review_rule}\n\n"
+        "任务：审校下面这篇文章的标题、开头前两段与结尾段（中段只删明显重复废话、不重做破坏原节奏），确保：\n"
+        "1. 标题同时具备热点词 + 强钩子 + 普通人利益视角；\n"
+        "2. 开头零铺垫直切读者切身关系，结尾有明确站队与可执行动作、无强行升华；\n"
+        "3. 纯中文严格控制在 1800-2000 字（若偏长则精简冗余解释）；\n"
+        "4. 原样保留所有 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## `、`[[Y]]...[[/Y]]`、`[[O]]...[[/O]]`。\n"
+        "返回严格 JSON：{\"title\": \"审校后正式标题\", \"article_md\": \"审校后完整markdown正文\", \"notes\": \"一句话审校说明\"}"
+    )
+    try:
+        raw, m = _call_with_fallback(
+            api_key,
+            ["z-ai/glm-5.3-flash", "tencent/hy4-flash", "deepseek/deepseek-v4.1-flash-1017"],
+            sys_p,
+            f"原标题：{title}\n\n待发布审校正文：\n{md_text}",
+            temperature=0.55,
+        )
+        raw_clean = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", raw.strip()).strip()
+        m_json = re.search(r"\{.*\}", raw_clean, re.S)
+        obj = json.loads(m_json.group(0) if m_json else raw_clean)
+        new_title = (obj.get("title") or title).strip()
+        new_md = (obj.get("article_md") or "").strip()
+        notes = (obj.get("notes") or f"reviewed by {m}").strip()
+        if _markers_intact(md_text, new_md):
+            return new_title, new_md, f"{m}: {notes}"
+        return new_title, md_text, f"{m}: 标题已审校，正文因标记保护保留 Step 06 版"
+    except Exception as e:
+        return title, md_text, f"Step 07 降级保留 Step 06 版: {e}"
+
+
+def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None, title: str = "") -> tuple[str, str]:
     """执行 wechat-writer Step 05（去AI痕迹审校）→ Step 06（人工化润色与留白）→ Step 07（公众号发布审校）。"""
     if not api_key:
         return md_text
@@ -176,8 +243,9 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
     else:
         logs.append(f"## Step 06｜标记校验未通过，保留上一版（{', '.join(used_models)}）\n")
 
-    # Step 07: 公众号发布审校记录（只检不覆写破坏文风）
-    logs.append(f"## Step 07｜公众号发布审校标准已加载（{len(review)} 字），交由四项硬门禁脚本复核。\n")
+    # Step 07: 公众号发布审校（独立优化标题、开头、结尾与字数/排版合规）
+    final_title, current, s7_note = run_publish_review(title or topic.get("event", ""), current, api_key)
+    logs.append(f"## Step 07｜公众号发布审校：{s7_note}\n")
     if log_path is not None:
         log_path.write_text("\n".join(logs), encoding="utf-8")
-    return current
+    return final_title, current
