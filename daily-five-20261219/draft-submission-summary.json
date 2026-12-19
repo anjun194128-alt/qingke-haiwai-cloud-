@@ -3,17 +3,17 @@
   "batch": "daily-five-20261219",
   "items": [
     {
-      "slug": "20261219-openai-gpt-live-1-2-full-duplex-video",
+      "slug": "20261219-cockroachdb-goes-closed-source",
       "action": "created",
-      "media_id": "50DwaD1_vhsRHCHRXUM40b48gSJNYDy-W9oMMbKmYvciHpnI5zjhxadGyNCyoduB",
+      "media_id": "50DwaD1_vhsRHCHRXUM40ePQZ0ubrtImppF2xpHJiBKnlTODWFzEkiW44DLNj2g6",
       "checks": {
         "links_14": true,
         "linktype_14": true,
         "no_md_link": true,
         "title_match": true,
         "author_match": true,
-        "img_count_local": 15,
-        "img_count_remote": 15,
+        "img_count_local": 8,
+        "img_count_remote": 8,
         "img_count_ok": true,
         "profile_x2": true,
         "stmt_one": true,
