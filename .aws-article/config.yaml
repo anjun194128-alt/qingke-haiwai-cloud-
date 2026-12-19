@@ -1,0 +1,401 @@
+account_name: 倾刻海外
+default_author: 倾刻海外
+target_account_current_name: 倾刻海外
+target_account_new_name: 倾刻海外
+target_account_previous_name: 倾刻漫游
+wechat_profile_alias: gh_a0a489ed7572
+native_profile_embed_enabled: true
+native_profile_embed_status: complete_payload_pending_wechat_draftbox_visual_verification
+follow_qr_card: imgs/follow-qrcode-card.gif
+follow_qr_card_occurrences: 1
+follow_qr_card_placement: footer_conversion_area
+account_card_status: complete_native_profile_payload_pending_draftbox_visual_verification
+account_card_type: mp-common-profile
+account_card_occurrences: 2
+account_card_placements:
+  - header_after_title
+  - footer_after_originality_statement
+draftbox_native_profile_verify_required: true
+native_profile_draftbox_visual_verified: false
+article_category: 海外AI商业情报、AI工具、硅谷创投、海外独角兽商业模式
+target_reader: AI从业者、产品经理、创业者、跨境团队、科技投资关注者、效率工具重度用户
+publish_method: draft
+need_open_comment: 1
+only_fans_can_comment: 0
+copyright_type: 1
+original_enabled: true
+creative_source_option: 个人观点，仅供参考
+draftbox_original_source_verify_required: true
+wechat_api_base: https://wechat.aiworkskills.cn
+wechat_accounts: 1
+wechat_publish_slot: 1
+wechat_1_name: 倾刻海外
+
+cover_aspect: "2.35:1"
+image_source: user
+
+positioning:
+  current_account: 倾刻海外
+  previous_account: 倾刻漫游
+  proposed_public_name: 倾刻海外
+  track: 海外AI商业情报
+  transition_start: "2026-07-08"
+  stage_goal: 30天完成账号赛道切换，建立“海外AI商业化+科技创投情报”标签
+  core_columns:
+    - 每日海外AI信号
+    - 硅谷创投与融资观察
+    - 海外AI工具实测
+    - 大厂与AI独角兽商业拆解
+    - AI Agent与生产力工具
+    - 机器人、芯片与AI硬件进展
+  reader_promise: 每天把硅谷和欧美AI新变化，拆成国内从业者能用的判断、工具、机会和风险
+  account_profile_reference:
+    names:
+      - 倾刻海外
+      - 海外AI创业观察
+      - 全球AI商业情报
+      - 海外AI工具情报局
+    selected_name: 倾刻海外
+    intro_template: 每日拆解硅谷、欧美AI/创投/硬科技新信号｜关注海外大厂、独角兽、AI工具与商业模式｜回复【工具】领海外AI工具与创业资料包
+    avatar_direction: 深蓝科技极简风，芯片、地球、AI节点元素，不使用文字卡
+    menu:
+      - 今日情报
+      - AI工具库
+      - 进群资料
+    follow_reply: 欢迎关注倾刻海外。这里每天拆解海外AI、创投和工具新信号。回复【工具】【报告】【快讯】【创业】【AI】领取对应资料。
+
+writing_preferences:
+  # Chinese body text only; excludes title, image captions, sources, fixed cards, and footer components.
+  target_word_count: 2000
+  target_word_count_min: 1800
+  target_word_count_max: 2200
+  body_word_count_gate_required: true
+  knowledge_point_completeness_gate_required: true
+  knowledge_point_completeness_dimensions:
+    - 定义或事件事实
+    - 运作原理或因果链
+    - 适用条件与对象差异
+    - 操作步骤或决策方法
+    - 风险边界、例外与不适用情形
+    - 中国读者的下一步动作
+  paragraph_min_chars_preferred: 18
+  paragraph_max_chars: 50
+  one_sentence_per_paragraph: false
+  paragraph_rhythm: 长短段自然交替；相邻且语义连贯的两三句可合并，最长普通正文段不超过50个中文字符，不再机械一句一段。
+  plain_language_required: true
+  plain_language_style: 口语化、大白话、像懂行的人面对面解释
+  jargon_first_use_explanation_required: true
+  avoid_unexplained_english_abbreviations: true
+  short_paragraph_key_sentence_highlight: true
+  mobile_first: true
+  strong_opening_required: true
+  title_opening_score_min: 9
+  title_opening_gate_required: true
+  main_conflict_required: true
+  contrarian_or_debate_required: true
+  comment_hooks_required: true
+  homogeneity_risk_check_required: true
+  ai_smell_risk_check_required: true
+  ai_smell_risk_max: low
+  post_write_ai_smell_skill_chain_required: true
+  post_write_ai_smell_skill_chain:
+    - Humanizer-zh
+    - humanizer
+    - stop-slop
+    - zu-article-polisher
+    - avoid-ai-writing
+  post_write_ai_smell_skill_chain_policy: 写完 article.md 后、最终排版前逐个应用；只去除 AI 味和模板腔，不得改写已核验事实、来源边界、账号定位、证据图对应关系、草稿箱状态或原创声明。
+  discussion_score_min: 8
+  title_candidate_min: 15
+  single_core_judgment: true
+  overseas_source_required: true
+  domestic_value_required: true
+  no_direct_machine_translation: true
+  cover_candidate_min: 3
+  cover_click_score_min: 9
+  cover_thumbnail_test_required: true
+  default_format_theme: dongjian-yh
+  default_body_font_size: 18px
+  default_line_height: 2.05
+  default_horizontal_padding: 16px
+  body_html_title_policy: skip_first_markdown_h1_to_avoid_duplicate_title
+  wechat_draftbox_html_style_policy: full_inline_styles_only
+  wechat_draftbox_forbidden_html:
+    - "<style"
+  wechat_draftbox_inline_style_gate_required: true
+  wechat_draftbox_inline_style_gate: article.html 不得依赖全局 style 或选择器；所有可见 section、p、h2、img、图注、关注条、二维码区和文末组件必须写入元素内 style，否则视为排版不合格，不得提交草稿箱。
+  evidence_caption_alignment: center
+  evidence_caption_style: gray_small_13px_with_spacing
+  emphasis_limit_per_article: "minimum 16: 8 yellow-background black-text + 8 orange-background black-text"
+  image_count_per_article: "exactly 6 body evidence images"
+
+engagement_preferences:
+  growth_rule_version: growth-first-overseas-tech-rules-v6
+  goal: 未来30天以净增粉丝1000为方向，持续提升阅读量、点赞量、评论量、转发/分享量和关注转化；每天先复盘旧稿低流量原因，再写不重复的新题，标题与首屏优先放大读者即时损益，同时保持事实准确和商业判断。
+  required_article_fingerprint:
+    - 读者即时损益
+    - 首屏前120字读者代入句
+    - 本篇主矛盾
+    - 首屏冲突句
+    - 反方观点
+    - 评论区可能争议点
+    - 中段评论钩子
+    - 文末站队问题
+    - 点赞触发句
+    - 关注后具体回报
+    - 去陌生公司名标题测试
+    - title_opening_score
+    - homogeneity_risk
+    - ai_smell_risk
+    - cover_click_gate
+    - 首评三条
+    - 冷启动分发文案
+    - 旧稿低阅读低点赞低转发原因复盘
+    - 本篇吸取的旧稿失败教训
+    - 本篇转发理由
+    - 本篇涨粉路径
+    - 2小时复盘指标
+    - 三张候选封面对比
+    - 封面点击力评分
+    - 四率自检
+  topic_gate:
+    discussion_potential_min: 3
+    total_score_min: 27
+    total_score_scale: 35
+  title_requirements:
+    min_candidates: 15
+    title_opening_score_min: 9
+    first_120_chars_must_include:
+      - 读者真实场景
+      - 具体损益
+      - 冲突方向
+    required_types:
+      - 新闻事实型
+      - 数字冲击型
+      - 利益冲突型
+      - 读者代入型
+      - 反常识型
+      - 站队提问型
+      - 热词轻梗型
+  hotword_policy:
+    scan_required: true
+    max_per_article: 2
+    use_only_when_fact_matched: true
+    avoid:
+      - 低俗化
+      - 攻击真实个人
+      - 饭圈化
+      - 地域黑
+      - 性别对立
+      - 阴谋论
+  banned_interaction_templates:
+    - 如果这篇判断对你有用，欢迎点个赞，也可以留言说说你最想追踪哪类海外变化。
+    - 欢迎留言说说你还想追踪哪类海外变化。
+    - 你怎么看？
+  popularity_push:
+    min_reader_relevance_articles_per_day: 2
+    title_must_include_reader_loss_or_gain: true
+    opening_reader_hook_max_chars: 120
+    max_financing_or_unknown_company_led_articles_per_day: 1
+    low_barrier_comment_question_required: true
+    like_trigger_required: true
+    concrete_follow_reward_required: true
+    four_rate_check_required: true
+    distribution_plan_required: true
+    seeded_first_comments_min: 3
+    seed_distribution_copy_min: 3
+    targeted_dm_audience_min: 5
+    two_hour_review_required: true
+    de_unknown_company_title_test_required: true
+    preferred_short_term_topics:
+      - AI工具出错、越权、收费、隐私、封号、责任归属
+      - 平台规则变化对创作者、跨境卖家、投放团队和内容账号的影响
+      - 大厂把AI默认塞进办公、手机、浏览器、搜索、广告、邮件的用户选择权争议
+      - 普通团队能马上用或马上避坑的海外工具、工作流和采购清单
+      - 融资和硬科技必须写谁今天买单、谁可能亏钱、谁不该跟风
+  anti_homogeneity_and_ai_smell:
+    required: true
+    check_dimensions:
+      - 主题
+      - 标题语法
+      - 开头模式
+      - 论证路线
+      - 案例类型
+      - 引用方式
+      - 小标题节奏
+      - 结尾问题
+      - 封面场景
+    avoid_ai_smell:
+      - 空泛转折
+      - 模板化三段论
+      - 假平衡
+      - 万能总结
+      - 口号式金句
+      - 重复句式
+      - 没有现场细节的判断
+    prefer_human_texture:
+      - 具体场景
+      - 明确岗位和团队动作
+      - 真实阻力
+      - 自然中文
+      - 长短句交错
+      - 可反驳判断
+
+cover_click_preferences:
+  goal: 封面必须让读者在手机信息流里一眼想点进来。
+  min_candidates: 3
+  min_click_score: 9
+  thumbnail_test_required: true
+  final_size: "1200x510"
+  rule_source: .aws-article/cover-visual-impact-rule.md
+  default_packaging: 高饱和科技感、高明暗反差、真实可溯源底图主体、1-2 行直接进入主视觉的超大特效中文钩子、右上角克制 @倾刻海外 水印
+  forbidden_default_packaging:
+    - 整页网页截图加大字
+    - 普通描边标题字
+    - 暗调电影感加底部短白字作为默认封面
+    - 纯文字海报
+    - 知识卡图
+    - 抽象科技背景
+    - 无来源 AI 插画或伪新闻现场
+  required_visual_anchor: 真实人物、官方产品界面、官方发布页、官方产品图、真实设备、真实场景、弹窗、价格表、警告或关键证据区域；网页必须裁到可识别主体，不能整页当封面。
+  gpt_cover_text_rule: 使用 GPT/内置生图时，封面中文钩子必须随生图一起生成在图内，不得本地后期叠字；提示词写精确短中文，成品逐字检查错字、裁字、叠字和340px可读性。
+  old_bottom_white_hook_status: 已从默认规则删除；除非用户单次明确指定复古/克制底部白字，否则不得作为每日三篇封面方向。
+  visual_inspection_required: true
+  exact_chinese_text_required: true
+  no_generated_factual_props: true
+  same_day_visual_differentiation_required: true
+  one_second_test: 去掉标题只看封面，1 秒内应能看出主体、动作、冲突或强反差。
+  preferred_visuals:
+    - 人物近景、眼神、手势、强表情
+    - 产品真实使用或发布演示现场
+    - 机器人、设备、工厂、工地、实验室里的具体动作
+    - 监管、争议、听证、签署、交付等新闻现场
+    - 人物与产品、平台界面与警告、设备与真实环境的冲突同框
+  weak_visuals:
+    - 普通办公室合照
+    - 单纯公司 Logo
+    - 无人物无冲突的界面截图
+    - 数据中心灯光
+    - 抽象机器人手、芯片、服务器、键盘、代码屏
+    - 只能表达科技感的氛围图
+
+visual_memory:
+  formatting_theme: dongjian-yh
+  body_font_size: 18px
+  line_height: 1.95
+  horizontal_padding: 8px
+  heading_style: 居中编号小标题
+  quote_box_style: 黑色偏移投影金句框
+  account_card_required: true
+  account_card_occurrences: 2
+  account_card_placements:
+    - header_after_title
+    - footer_after_originality_statement
+  follow_qr_card_required: true
+  follow_qr_card_occurrences: 1
+  native_account_card_required: true_when_complete_mp_common_profile_available
+  like_gif_required: true
+  emphasis_rules:
+    - 每篇至少5处 #ffea00 黄底黑字重点
+    - 每篇至少5处 #ff5a1f 鲜橙重点字
+    - 重点分散用于读者损益、风险边界、检查项、行动和结论
+    - 禁止整段加粗
+    - 禁止满篇重点
+  image_rules:
+    - 每篇固定6张真实可追溯、彼此不同且证明相邻论点的正文证据图
+    - 封面、二维码关注卡、点赞动图和底部组件不计入6张
+    - 每个知识模块最多1张图
+    - 逐字检查图片文字、人物、年代和事件
+    - 无法确认准确性时改用无文字图片
+  run_end_memory_required:
+    - 配图类型
+    - 排版异常
+    - 本次使用的选题
+
+style_keywords:
+  - 快
+  - 准
+  - 克制
+  - 有判断
+  - 有海外信源
+  - 有国内落地视角
+  - 不神化硅谷
+  - 不做机翻搬运
+
+source_pool:
+  overseas_primary:
+    - TechCrunch
+    - MIT Technology Review
+    - VentureBeat
+    - The Verge
+    - Y Combinator Blog
+    - OpenAI Blog
+    - Anthropic News
+    - Google DeepMind Blog
+    - Microsoft AI Blog
+    - NVIDIA Blog
+  validation_rule: 海外热点文必须至少核对2个信源；涉及融资、模型能力、政策、价格和发布日期时必须联网核实。
+
+lead_magnet:
+  keywords:
+    - 工具
+    - 报告
+    - 快讯
+    - 创业
+    - AI
+  resource_ideas:
+    - 2026海外AI工具商业化清单：100款工具+国内可替代方案
+    - 海外AI独角兽数据库：融资、估值、产品、商业模式
+    - 海外AI创业选题库：50个可复制的小产品方向
+  keyword_replies:
+    工具: 这里是《2026海外AI工具商业化清单》。我会持续更新可用工具、适合场景、国内替代方案和避坑提醒。
+    报告: 这里是海外AI和科技创投报告整理，优先收录公开报告、公司博客、投融资资料和行业研究。
+    快讯: 这里是本周海外AI与科技创投10条重点变化，适合快速补齐信息差。
+    创业: 这里是海外AI创业选题库，整理可复制的小产品方向、商业模式和冷启动路径。
+    AI: 这里是海外AI模型、Agent、工具和独角兽追踪表，会按周更新。
+
+banned_output_tendencies:
+  - 口水文
+  - 机翻搬运
+  - 无海外信源
+  - 无国内视角
+  - 只复述英文新闻
+  - 神化海外大厂
+  - 极端中外对比
+  - 固定三段模板
+  - 结尾空洞升华
+  - 知识卡图
+  - 标题党无证据
+  - 同日多篇同母题
+  - 旧观点换皮
+  - 标题句式重复
+  - 案例没有动作链
+  - 配图场景同质化
+
+embeds:
+  profiles:
+    - name: 倾刻海外
+      nickname: 倾刻海外
+      alias: gh_a0a489ed7572
+      alias_source: user_qrcode_filename_qrcode_for_gh_a0a489ed7572_344
+      profile_id: MzY4MjI2MDQ3Mg==
+      headimg: https://wx.qlogo.cn/mmopen/0Wmiay0CkMyr68S3DibKiaiaZRhr8nJEmpJvKqfDiafOLR4kXo4lsPDq1d6ZDTTB4sRg7YKbHHynWcxYUaSoxBh1mHWgb6GicIaqT8QwKx7cjxRxvFLEu2Jj9FMzIgLfhWVQ57/0
+      signature: 每日拆解硅谷、欧美AI/创投/硬科技新信号｜关注海外大厂、独角兽、AI工具与商业模式｜回复【工具】领海外AI工具与创业资料包
+      service_type: 1
+      verify_status: 0
+      is_biz_ban: 0
+      payload_source: wechat_backend_account_settings_verified_20260829
+      draftbox_visual_verification: pending
+
+benchmark_learning:
+  active_rule_file: .aws-article/jieshibang-benchmark-rules-v1.md
+  source_type: 用户提供的杰视帮样本分析
+  use_as: 内容节奏、视觉节点、短段落和证据图方法参考
+  must_not_use_as: 事实来源、原句、主题、数字、人物、封面构图或账号视觉复制
+  opening_image_window: 开头2-5个短段内进入第一张真实图
+  paragraph_preference: 普通正文15-30字，一句完整话一个段落
+  image_rhythm: 普通文章200-350字一个视觉节点，教程80-200字一个视觉节点
+  image_sequence: 图前自然预告 -> 真实证据图 -> 图后作者点评
+  evidence_priority: 真实截图、实测结果、前后对比、操作步骤、官方数据、必要解释图
+
+

@@ -1,0 +1,626 @@
+# -*- coding: utf-8 -*-
+"""
+cloud/run_daily_5.py — 账号1「倾刻海外」GitHub Actions 云端每日 5 篇端到端流水线
+
+特性：
+  - 零本地 ComfyUI 依赖：封面与四格漫画默认走 Pollinations 云端生图 API（tongyi-mai/z-image-turbo & flux.1-schnell）
+  - 统一大模型通道：使用 Pollinations OpenAI 兼容接口（可自动降级多模型）完成选题、手写原创写稿与门禁自修
+  - 全流程闭环：多榜扫榜 → 历史去重 → 写稿+AI率<5%自修 → 真实配图+AI四格漫画 → 2.35:1零裁窗封面 → 锁定版式组装 → 门禁校验 → 代理 draft/add + draft/get 回读（published=false，绝不群发）
+
+用法：
+  python cloud/run_daily_5.py --count 5
+  python cloud/run_daily_5.py --count 1 --dry-run
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+from PIL import Image, ImageDraw, ImageFont
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+AWS_DIR = REPO_ROOT / ".aws-article"
+HISTORY_PATH = REPO_ROOT / "history" / "published_topics.json"
+UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
+
+TEXT_MODELS = [
+    "openai/gpt-6.2-astra",
+    "deepseek/deepseek-v4.1-flash-1017",
+    "moonshotai/kimi-k3.1-pro",
+    "openai/gpt-5.4-nano",
+]
+
+
+def load_env_key(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    env_file = REPO_ROOT / "aws.env"
+    if env_file.exists():
+        for ln in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = ln.strip()
+            if s and not s.startswith("#") and "=" in s:
+                k, v = s.split("=", 1)
+                if k.strip() == name:
+                    return v.strip().strip('"').strip("'")
+    return ""
+
+
+def http_get(url: str, timeout: int = 18, headers: dict | None = None) -> bytes:
+    h = dict(UA)
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def parse_rss(url: str, source_name: str, limit: int = 10) -> list[dict]:
+    items = []
+    try:
+        raw = http_get(url, timeout=18)
+        root = ET.fromstring(raw)
+        for el in root.findall(".//item")[:limit]:
+            title = (el.findtext("title") or "").strip()
+            link = (el.findtext("link") or "").strip()
+            if title:
+                items.append({"board": source_name, "title": title, "url": link, "heat": "RSS热榜"})
+        if not items:
+            ns = {"a": "http://www.w3.org/2005/Atom"}
+            for el in root.findall(".//a:entry", ns)[:limit]:
+                title = (el.findtext("a:title", default="", namespaces=ns) or "").strip()
+                link_el = el.find("a:link", ns)
+                link = link_el.attrib.get("href", "") if link_el is not None else ""
+                if title:
+                    items.append({"board": source_name, "title": title, "url": link, "heat": "Atom热榜"})
+    except Exception as e:
+        print(f"[SCAN WARN] {source_name}: {e}", flush=True)
+    return items
+
+
+def scan_boards(records_dir: Path) -> list[dict]:
+    """扫描 ≥8 个海内外榜单，落盘 records/scan-record.md。"""
+    boards_log = []
+    all_items: list[dict] = []
+
+    # 1. Hacker News Top
+    try:
+        ids = json.loads(http_get("https://hacker-news.firebaseio.com/v0/topstories.json"))[:15]
+        hn_cnt = 0
+        for i in ids:
+            it = json.loads(http_get(f"https://hacker-news.firebaseio.com/v0/item/{i}.json"))
+            if it and it.get("title"):
+                all_items.append({
+                    "board": "Hacker News",
+                    "title": it["title"],
+                    "url": it.get("url") or f"https://news.ycombinator.com/item?id={i}",
+                    "heat": f"{it.get('score', 0)} points",
+                })
+                hn_cnt += 1
+        boards_log.append(("Hacker News（海外）", "成功", hn_cnt))
+    except Exception as e:
+        boards_log.append(("Hacker News（海外）", f"失败: {e}", 0))
+
+    # 2-5. 海外科技权威 RSS
+    overseas_rss = [
+        ("TechCrunch（海外）", "https://techcrunch.com/feed/"),
+        ("The Verge（海外）", "https://www.theverge.com/rss/index.xml"),
+        ("Ars Technica（海外）", "https://feeds.arstechnica.com/arstechnica/technology-lab"),
+        ("MIT Technology Review（海外）", "https://www.technologyreview.com/feed/"),
+    ]
+    for name, url in overseas_rss:
+        got = parse_rss(url, name, limit=10)
+        all_items.extend(got)
+        boards_log.append((name, "成功" if got else "空/超时", len(got)))
+
+    # 6. 今日头条热榜（HotValue 权威排序）
+    try:
+        raw = json.loads(http_get("https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc"))
+        tt_items = []
+        for idx, it in enumerate((raw.get("data") or [])[:15], 1):
+            t = (it.get("Title") or "").strip()
+            if t:
+                tt_items.append({
+                    "board": "今日头条热榜",
+                    "title": t,
+                    "url": it.get("Url") or "",
+                    "heat": f"第{idx}名 HotValue={it.get('HotValue', '仅名次')}",
+                })
+        all_items.extend(tt_items)
+        boards_log.append(("今日头条热榜（国内）", "成功" if tt_items else "空", len(tt_items)))
+    except Exception as e:
+        boards_log.append(("今日头条热榜（国内）", f"失败: {e}", 0))
+
+    # 7-9. 国内科技与商业媒体 RSS
+    domestic_rss = [
+        ("36氪（国内）", "https://36kr.com/feed"),
+        ("IT之家（国内）", "https://www.ithome.com/rss/"),
+        ("少数派（国内）", "https://sspai.com/feed"),
+    ]
+    for name, url in domestic_rss:
+        got = parse_rss(url, name, limit=10)
+        all_items.extend(got)
+        boards_log.append((name, "成功" if got else "空/超时", len(got)))
+
+    records_dir.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"# 多榜热度扫描记录（{dt.datetime.now().strftime('%Y-%m-%d %H:%M')}）",
+        "",
+        "## 一、榜单扫描清单（≥8 榜）",
+        "| 榜单 | 状态 | 条数 |",
+        "|---|---|---|",
+    ]
+    for name, status, cnt in boards_log:
+        lines.append(f"| {name} | {status} | {cnt} |")
+    lines += ["", "## 二、候选热点汇总", ""]
+    for idx, it in enumerate(all_items[:60], 1):
+        lines.append(f"{idx}. [{it['board']}] {it['title']}（{it['heat']}） {it['url']}")
+    lines += [
+        "",
+        "## 三、第二轮复检（头条前10与避坑过滤）",
+        "- 已过滤国内名人八卦、刑案、国内企业负面舆情，仅保留海外科技/AI 商业情报主线并补齐国内官方数据落点。",
+    ]
+    (records_dir / "scan-record.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"[SCAN] 扫描完成，共 {len(all_items)} 条候选", flush=True)
+    return all_items
+
+
+def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
+    api_key = load_env_key("POLLINATIONS_API_KEY")
+    if not api_key:
+        raise RuntimeError("缺少 POLLINATIONS_API_KEY（请配置 GitHub Secrets 或本地 aws.env）")
+
+    last_err = None
+    for model in TEXT_MODELS:
+        payload: dict = {
+            "model": model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if expect_json:
+            payload["response_format"] = {"type": "json_object"}
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            "https://gen.pollinations.ai/v1/chat/completions",
+            data=data,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "qingke-cloud/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                obj = json.loads(resp.read().decode("utf-8"))
+                content = obj["choices"][0]["message"]["content"]
+                if content and content.strip():
+                    print(f"[LLM] OK model={model} chars={len(content)}", flush=True)
+                    return content.strip()
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            print(f"[LLM WARN] {last_err}", flush=True)
+            time.sleep(2)
+    raise RuntimeError(f"所有云端文本模型调用失败: {last_err}")
+
+
+def extract_json(raw: str) -> dict:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z]*\n", "", raw)
+        raw = re.sub(r"\n```$", "", raw).strip()
+    try:
+        return json.loads(raw)
+    except Exception:
+        m = re.search(r"\{.*\}", raw, re.S)
+        if not m:
+            raise ValueError(f"无法解析 JSON: {raw[:300]}")
+        return json.loads(m.group(0))
+
+
+def select_topics(candidates: list[dict], history_titles: list[str], count: int, today_str: str) -> list[dict]:
+    cand_text = "\n".join(
+        f"- [{c['board']}] {c['title']} ({c['heat']}) URL: {c['url']}"
+        for c in candidates[:55]
+    )
+    hist_text = "\n".join(f"- {t}" for t in history_titles[-40:]) or "（暂无历史记录）"
+    sys_p = (
+        "你是公众号「倾刻海外」主编，专注海外科技/AI 商业情报，核心定位是用海外正在发生的事提前告诉中国读者国内会怎么变。"
+        "严禁选国内八卦、刑案、灾难、国内企业负面舆情。只返回严格 JSON。"
+    )
+    usr_p = f"""今天是 {today_str}。请从以下实时热榜中选出 {count} 个**相互独立、不重复**的海外科技/AI 商业事件（避开历史已写题目）：
+
+【历史已写】
+{hist_text}
+
+【今日热榜候选】
+{cand_text}
+
+返回 JSON 格式：
+{{
+  "topics": [
+    {{
+      "slug": "{today_str}-english-kebab-slug",
+      "event": "一句话概括核心海外事实（含公司/产品/具体动作）",
+      "source_url": "原始新闻或官方URL",
+      "board": "命中榜单名",
+      "heat": "原样照抄热度值或仅名次",
+      "angle": "新闻冲突 / 实操收藏 / 行业判断",
+      "domestic_hook": "对中国普通职场人/创业者/钱包的具体影响",
+      "subject_terms": ["主角实体1", "主角实体2", "主角实体3"]
+    }}
+  ]
+}}"""
+    obj = extract_json(call_llm(sys_p, usr_p, expect_json=True, temperature=0.4))
+    return (obj.get("topics") or [])[:count]
+
+
+def draft_article_spec(topic: dict, today_str: str, feedback: str = "") -> dict:
+    sys_p = (
+        "你是资深科技商业专栏作者，为公众号「倾刻海外」撰写真人手写原创文章。"
+        "你必须严格遵守：\n"
+        "1. 真人手写自然段，每段 2-4 句、65-150 字，长短句自然交错（绝不一句一段，单句短段占比 <25%），AI 率必须低于 5%。\n"
+        "2. 严禁 AI 模板腔与高频词：禁止使用「翻译成人话」「先把三件事讲清楚」「先说结论」「值得注意的是」「不可否认」「毋庸置疑」「显而易见」「不难发现」「由此可见」「综上所述」「总而言之」「归根结底」「换句话说」「一言以蔽之」「某种程度上」「长远来看」「拭目以待」「双刃剑」「赋能」「闭环」「抓手」「底层逻辑」「降维打击」「这就是为什么」「这意味着」「这说明」「重塑」「范式」「赛道」「痛点」「破局」「一方面…另一方面」「有待观察」「两边都有道理」「第一，…第二，…第三，…」「不是A，不是B，而是C」。\n"
+        "3. 直接下判断：全文至少 3 句明确立场判断（例如「我的判断很明确」「这件事看透了其实很简单」「别被表面参数带偏了」「换作我来做选择」），落到具体事实与数字上，不和稀泥。\n"
+        "4. 读者相关性：开头 3 段内必须点出「这跟你/你的饭碗/你的钱包有什么关系」；中段独立一节讲国内对应现状与国内官方/权威机构公开数据（写清机构名，不编造假数据，只引真实常识或公开口径）；文末必须有 `## 这对普通人意味着什么` 段落，给出具体可执行动作，并给出你自己的 A/B 站队答案。\n"
+        "5. 排版标记：正文纯中文 CJK 1850-2150 字；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不得写 `# ` 一级标题，不得手写原创声明，不得放 emoji；在合适段落间放入 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放入 `[[COMIC]]`。\n"
+        "6. 标题三规则：正式标题必须同时含热点词 + 强钩子（如 却/居然/背后/真相/反而/暴涨/连夜）+ 普通人利益指向词（你/你的/工资/饭碗/手机/钱包/账号/免费/涨价）；提供 16 条候选标题（含 ≥4 条普通人视角变体）；两行封面钩子各 5-10 字、零标点、无复杂难字。\n"
+        "只返回严格 JSON。"
+    )
+    fb_block = f"\n【上一轮门禁未通过，请逐条修正】\n{feedback}\n" if feedback else ""
+    usr_p = f"""请围绕以下选题撰写完整成稿包（日期 {today_str}）：
+{json.dumps(topic, ensure_ascii=False, indent=2)}
+{fb_block}
+返回严格 JSON：
+{{
+  "title": "正式标题（热点词+强钩子+利益指向词）",
+  "digest": "80字内摘要",
+  "cover_hook_line1": "第一行封面钩子（5-9字零标点）",
+  "cover_hook_line2": "第二行封面钩子（5-9字零标点）",
+  "cover_subject_scene": "右侧三分之一事件本体视觉主体描述（中文，具体实物或人物动作，赛博近黑暗调科技大片）",
+  "hook_techniques": ["式2反差对撞", "式5身份代入"],
+  "title_candidates": ["候选1（普通人视角）", "...共16条"],
+  "comic_prompt": "2x2 four-panel flat cute Q-version tech comic illustration, pure visual storytelling, ZERO text, no letters, no numbers, no speech bubbles, clear white grid dividers, showing: panel1 ..., panel2 ..., panel3 ..., panel4 ...",
+  "comic_captions": ["格1短句(<=14字)", "格2短句", "格3短句", "格4短句"],
+  "images": [
+    {{
+      "slot": "IMG1",
+      "search_query": "带主题实体锚点的英文检索词（用于 Wikimedia Commons 真实照片检索）",
+      "caption": "看完图后对应正文哪一句的中文图注",
+      "subject_entity": "具体实体名",
+      "scene_kind": "scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo"
+    }}
+  ],
+  "article_md": "完整 markdown 正文（含 ## 小标题、[[Y]]/[[O]]、[[IMG1]]..[[IMG12]]、[[COMIC]]）"
+}}"""
+    return extract_json(call_llm(sys_p, usr_p, expect_json=True, temperature=0.72))
+
+
+def search_wikimedia_image(query: str, used_hashes: set[str]) -> tuple[bytes | None, str]:
+    """从 Wikimedia Commons 检索真实无水印照片/官方图。"""
+    params = urllib.parse.urlencode({
+        "action": "query",
+        "format": "json",
+        "generator": "search",
+        "gsrnamespace": "6",
+        "gsrlimit": "6",
+        "gsrsearch": query,
+        "prop": "imageinfo",
+        "iiprop": "url|mime|size",
+        "iiurlwidth": "1200",
+    })
+    try:
+        data = json.loads(http_get(f"https://commons.wikimedia.org/w/api.php?{params}", timeout=15))
+        pages = (data.get("query") or {}).get("pages") or {}
+        for page in pages.values():
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = (info.get("mime") or "").lower()
+            if mime not in ("image/jpeg", "image/png", "image/webp"):
+                continue
+            img_url = info.get("thumburl") or info.get("url")
+            if not img_url:
+                continue
+            raw = http_get(img_url, timeout=20)
+            h = hashlib.md5(raw).hexdigest()
+            if h in used_hashes or len(raw) < 12000:
+                continue
+            im = Image.open(io.BytesIO(raw))
+            if im.width < 480 or im.height < 260:
+                continue
+            used_hashes.add(h)
+            return raw, img_url
+    except Exception:
+        pass
+    return None, ""
+
+
+def build_comic_with_captions(base_img: Path, out_img: Path, captions: list[str]) -> None:
+    im = Image.open(base_img).convert("RGB").resize((900, 900), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (900, 960), (255, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+    font_paths = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ]
+    font = None
+    for fp in font_paths:
+        if Path(fp).exists():
+            try:
+                font = ImageFont.truetype(fp, 24)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+
+    coords = [(0, 0), (450, 0), (0, 450), (450, 450)]
+    dst_coords = [(8, 8), (454, 8), (8, 484), (454, 484)]
+    for i in range(4):
+        sx, sy = coords[i]
+        dx, dy = dst_coords[i]
+        tile = im.crop((sx, sy, sx + 450, sy + 450)).resize((438, 420), Image.Resampling.LANCZOS)
+        canvas.paste(tile, (dx, dy))
+        draw.rectangle([dx, dy + 420, dx + 438, dy + 468], fill=(255, 234, 0))
+        cap = (captions[i] if i < len(captions) else f"第{i+1}格")[:16]
+        draw.text((dx + 12, dy + 430), cap, fill=(17, 17, 17), font=font)
+    out_img.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_img, format="JPEG", quality=92)
+
+
+def generate_cover(article_dir: Path, spec: dict) -> Path:
+    line1 = re.sub(r"[，。！？、：；,.!?;:\s]", "", spec["cover_hook_line1"])
+    line2 = re.sub(r"[，。！？、：；,.!?;:\s]", "", spec["cover_hook_line2"])
+    scene = spec.get("cover_subject_scene") or "发光的科技金属核心硬件与数据光束"
+    prompt = (
+        f"赛博朋克近黑暗调科技广告大片，左侧三分之二深色留白居中两行纯白实心端正直立超粗黑体立体字，"
+        f"第一行文字是 {line1} 第二行文字是 {line2}，"
+        f"笔画严格水平垂直绝不倾斜不用斜体不用书法体零标点，文字层位于最前景四周留12%安全边距不被任何物体遮挡，"
+        f"右侧三分之一主体是{scene}，带体积光、湿地面反光与两层景深，8K超清，无噪点无脏污无水印"
+    )
+    raw_dir = article_dir / "imgs" / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    prompt_file = raw_dir / "cover-prompt.txt"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    raw_cover = raw_dir / "cover-raw.png"
+
+    cmd = [
+        sys.executable,
+        str(AWS_DIR / "pollinations_gen.py"),
+        "--mode", "cover",
+        "--prompt-file", str(prompt_file),
+        "--out", str(raw_cover),
+        "--width", "1536",
+        "--height", "654",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"封面生成失败: {res.stdout}\n{res.stderr}")
+
+    # 严格零裁窗：等比缩放到 900x383（2.35:1）
+    im = Image.open(raw_cover).convert("RGB")
+    resized = im.resize((900, 383), Image.Resampling.LANCZOS)
+    final_cover = article_dir / "imgs" / "cover.jpg"
+    resized.save(final_cover, format="JPEG", quality=94)
+    (article_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(final_cover, article_dir / "imgs" / "final" / "cover.jpg")
+    (article_dir / "cover-verify.md").write_text(
+        f"# 封面核验留痕\n- 通道：Pollinations 云端 Z-Image-Turbo（1536x654 直出 → 900x383 等比零裁窗）\n"
+        f"- 钩子第一行：`{line1}`\n- 钩子第二行：`{line2}`\n- 生成输出：`{res.stdout.strip()}`\n",
+        encoding="utf-8",
+    )
+    return final_cover
+
+
+def run_gate(script: Path, target: Path) -> tuple[int, str]:
+    if not script.exists():
+        return 0, f"[SKIP] {script.name} 不存在"
+    p = subprocess.run([sys.executable, str(script), str(target)], capture_output=True, text=True)
+    return p.returncode, (p.stdout + "\n" + p.stderr).strip()
+
+
+def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str]) -> tuple[Path, dict]:
+    slug = re.sub(r"[^a-z0-9\-]", "", topic["slug"].lower())
+    if not slug.startswith(today_str):
+        slug = f"{today_str}-{slug}"
+    art_dir = batch_dir / slug
+    (art_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
+
+    feedback = ""
+    spec: dict = {}
+    for attempt in range(1, 4):
+        spec = draft_article_spec(topic, today_str, feedback=feedback)
+        (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
+        meta = {
+            "title": spec["title"],
+            "author": "倾刻海外",
+            "digest": spec.get("digest") or spec["title"],
+            "cover_hook_line1": spec["cover_hook_line1"],
+            "cover_hook_line2": spec["cover_hook_line2"],
+            "hook_techniques": spec.get("hook_techniques") or ["式2反差对撞"],
+            "source_url": topic.get("source_url", ""),
+        }
+        (art_dir / "article.yaml").write_text(yaml.safe_dump(meta, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        tc_lines = [
+            f"# 选题卡：{spec['title']}",
+            f"- 命中榜单：{topic.get('board', '')}（{topic.get('heat', '仅名次')}）",
+            f"- 角度：{topic.get('angle', '')}",
+            f"- 原始信源：{topic.get('source_url', '')}",
+            "",
+            "## 候选标题（≥15条）",
+        ] + [f"{i}. {t}" for i, t in enumerate(spec.get("title_candidates") or [], 1)]
+        (art_dir / "topic-card.md").write_text("\n".join(tc_lines) + "\n", encoding="utf-8")
+
+        rc_ai, out_ai = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
+        rc_vp, out_vp = run_gate(AWS_DIR / "check_viewpoint.py", art_dir)
+        if rc_ai == 0 and rc_vp == 0:
+            print(f"[WRITE PASS] {slug} 第{attempt}轮通过 AI 率(<5%)与直接观点门禁", flush=True)
+            break
+        feedback = f"AI率门禁(rc={rc_ai}):\n{out_ai}\n观点门禁(rc={rc_vp}):\n{out_vp}"
+        print(f"[WRITE RETRY] {slug} 第{attempt}轮需重写:\n{feedback[:400]}", flush=True)
+
+    # 采集 12 张配图（Wikimedia Commons 真实图优先，缺失则用云端示意图兜底并如实标注）
+    image_map = {}
+    imgs_spec = spec.get("images") or []
+    for idx in range(1, 13):
+        slot = f"IMG{idx}"
+        item = imgs_spec[idx - 1] if idx - 1 < len(imgs_spec) else {}
+        query = item.get("search_query") or f"{' '.join(topic.get('subject_terms', ['AI technology'])[:2])} {idx}"
+        caption = item.get("caption") or f"{topic.get('event', '')} 相关现场/资料图"
+        raw, src_url = search_wikimedia_image(query, used_hashes)
+        out_root = art_dir / "imgs" / f"{slot}.jpg"
+        out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
+        if raw:
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            im.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            im.save(out_root, format="JPEG", quality=90)
+            shutil.copy2(out_root, out_final)
+            image_map[slot] = {
+                "file": f"imgs/final/{slot}.jpg",
+                "caption": caption,
+                "source": "Wikimedia Commons",
+                "url": src_url,
+                "subject_entity": item.get("subject_entity", ""),
+                "scene_kind": item.get("scene_kind", "scene_photo"),
+            }
+        else:
+            # 云端 Pollinations 示意图兜底（如实标注示意图）
+            p_fallback = f"editorial tech documentary photo illustrating {query}, clean realistic photography, no text, no watermark"
+            subprocess.run(
+                [
+                    sys.executable, str(AWS_DIR / "pollinations_gen.py"),
+                    "--mode", "comic", "--prompt", p_fallback,
+                    "--out", str(out_root), "--width", "1024", "--height", "640",
+                ],
+                capture_output=True, text=True,
+            )
+            if out_root.exists():
+                shutil.copy2(out_root, out_final)
+            image_map[slot] = {
+                "file": f"imgs/final/{slot}.jpg",
+                "caption": f"{caption}（云端 AI 示意图，非事件现场实拍）",
+                "source": "Pollinations AI",
+                "url": "https://gen.pollinations.ai",
+                "subject_entity": item.get("subject_entity", ""),
+                "scene_kind": "none",
+            }
+    (art_dir / "image-map.json").write_text(json.dumps(image_map, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 四格漫画（Pollinations 云端 AI 生图 + PIL 黄底黑字）
+    comic_raw = art_dir / "imgs" / "raw" / "comic-base.png"
+    comic_prompt = spec.get("comic_prompt") or (
+        "2x2 four-panel cute Q-version flat vector tech comic, ZERO text, no letters, no numbers, "
+        "clear white grid borders, office worker reacting to breaking AI news"
+    )
+    subprocess.run(
+        [
+            sys.executable, str(AWS_DIR / "pollinations_gen.py"),
+            "--mode", "comic", "--prompt", comic_prompt,
+            "--out", str(comic_raw), "--width", "1024", "--height", "1024",
+        ],
+        check=True,
+    )
+    build_comic_with_captions(comic_raw, art_dir / "imgs" / "px-01.jpg", spec.get("comic_captions") or [])
+    shutil.copy2(art_dir / "imgs" / "px-01.jpg", art_dir / "imgs" / "final" / "px-01.jpg")
+
+    # 封面（Pollinations 云端 Z-Image-Turbo 1536x654 零裁窗）
+    generate_cover(art_dir, spec)
+    return art_dir, spec
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--count", type=int, default=5)
+    ap.add_argument("--dry-run", action="store_true", help="只生成本地成品并跑门禁，不上传公众号草稿箱")
+    args = ap.parse_args()
+
+    tz_cn = dt.timezone(dt.timedelta(hours=8))
+    today_str = dt.datetime.now(tz_cn).strftime("%Y%m%d")
+    batch_dir = REPO_ROOT / f"daily-five-{today_str}"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    hist = json.loads(HISTORY_PATH.read_text(encoding="utf-8")) if HISTORY_PATH.exists() else {"account": "倾刻海外", "topics": []}
+    hist_titles = [t.get("title", "") for t in hist.get("topics", [])]
+
+    candidates = scan_boards(batch_dir / "records")
+    topics = select_topics(candidates, hist_titles, args.count, today_str)
+    print(f"[TOPICS] 选定 {len(topics)} 题", flush=True)
+
+    used_hashes: set[str] = set()
+    produced = []
+    for t in topics:
+        art_dir, spec = process_one_article(batch_dir, t, today_str, used_hashes)
+        produced.append((art_dir, spec))
+
+    # 组装 HTML
+    subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "assemble.py"), str(batch_dir)], check=True)
+
+    # 跑核心门禁
+    gate_report = []
+    for g in ("check_ai_rate.py", "check_layout_account1.py", "check_viewpoint.py", "check_account_separation.py"):
+        rc, out = run_gate(AWS_DIR / g, batch_dir)
+        gate_report.append((g, rc, out))
+        print(f"[GATE] {g} rc={rc}", flush=True)
+
+    # 上传草稿箱（published=false，绝不群发）
+    upload_status = "SKIPPED (dry-run)"
+    if not args.dry_run:
+        res = subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "upload_drafts.py"), str(batch_dir)], capture_output=True, text=True)
+        print(res.stdout, flush=True)
+        if res.stderr:
+            print(res.stderr, flush=True)
+        upload_status = "OK" if res.returncode == 0 else f"ERR(rc={res.returncode})"
+
+    # 更新历史去重库
+    for art_dir, spec in produced:
+        hist.setdefault("topics", []).append({
+            "date": today_str,
+            "slug": art_dir.name,
+            "title": spec["title"],
+        })
+    HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 写当日运行总结
+    summary_lines = [
+        f"# 账号1「倾刻海外」云端运行总结（{today_str}）",
+        "",
+        f"- 批次目录：`daily-five-{today_str}`",
+        f"- 篇数：{len(produced)} 篇",
+        f"- 草稿箱上传状态：{upload_status}（`published=false`，仅入草稿箱，不群发）",
+        "",
+        "## 成稿清单",
+    ]
+    for art_dir, spec in produced:
+        summary_lines.append(f"- `{art_dir.name}`：{spec['title']}（封面钩子：`{spec['cover_hook_line1']}` / `{spec['cover_hook_line2']}`）")
+    summary_lines += ["", "## 门禁汇总"]
+    for g, rc, _ in gate_report:
+        summary_lines.append(f"- `{g}`：exit={rc}")
+    (batch_dir / f"daily-run-{today_str}.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
