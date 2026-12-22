@@ -131,10 +131,13 @@ def build_attempts(
 
 
 def _cf_post(url: str, body: dict, token: str, timeout: int = 180) -> dict:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -157,19 +160,34 @@ def _cf_translate(prompt: str, empty_left: bool, token: str, account: str) -> st
                  "in the right third. ")
     else:
         rule += "Center the main subjects and fill the entire frame edge to edge with no empty split blocks. "
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CF_TEXT_MODEL}"
-    obj = _cf_post(url, {"messages": [
+    msgs = [
         {"role": "system", "content": rule},
         {"role": "user", "content": prompt},
-    ], "max_tokens": 600, "temperature": 0.3}, token, timeout=90)
-    res = obj.get("result") or {}
+    ]
+    txt = ""
     try:
-        txt = res["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, TypeError):
-        txt = res.get("response") or ""
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CF_TEXT_MODEL}"
+        obj = _cf_post(url, {"messages": msgs, "max_tokens": 600, "temperature": 0.3}, token, timeout=90)
+        res = obj.get("result") or {}
+        try:
+            txt = res["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError):
+            txt = res.get("response") or ""
+    except Exception:  # noqa: BLE001
+        # Workers AI 文本额度耗尽时降级到 Gemini 文本，避免提示词翻译连带生图失败
+        gkey = os.environ.get("GEMINI_API_KEY", "").strip()
+        if gkey:
+            gurl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + gkey
+            gobj = _cf_post(gurl, {
+                "contents": [{"role": "user", "parts": [{"text": rule + "\n\n" + prompt}]}],
+                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 600},
+            }, "", timeout=90)
+            cands = gobj.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
+            txt = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
     txt = str(txt).strip().strip('"').replace("\n", " ")
     if len(txt) < 10 or re.search(r"[\u4e00-\u9fff]", txt):
-        raise RuntimeError("Workers AI 英文提示词翻译失败: " + txt[:100])
+        raise RuntimeError("英文提示词翻译失败: " + txt[:100])
     return txt[:1200]
 
 
@@ -198,10 +216,9 @@ def _overlay_cover_text(im: Image.Image, line1: str, line2: str) -> Image.Image:
     return im
 
 
-def _fetch_workers_ai(prompt: str, w: int, h: int, mode: str, line1: str, line2: str,
+def _fetch_workers_ai(en: str, w: int, h: int, mode: str, line1: str, line2: str,
                       token: str, account: str, timeout: int) -> tuple[bytes, str]:
     """Cloudflare Workers AI 免费生图主通道，返回 (图片字节, 通道标签)。"""
-    en = _cf_translate(prompt, empty_left=(mode == "cover"), token=token, account=account)
     base = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/"
     errors = []
     for model in CF_IMAGE_MODELS:
@@ -230,6 +247,60 @@ def _fetch_workers_ai(prompt: str, w: int, h: int, mode: str, line1: str, line2:
         except Exception as e:  # noqa: BLE001
             errors.append(f"{model}:{type(e).__name__}:{str(e)[:80]}")
     raise RuntimeError("Workers AI 生图失败: " + " | ".join(errors[-4:]))
+
+
+GEMINI_IMAGE_MODELS = [
+    "gemini-3.1-flash-lite-image",
+    "gemini-3.1-flash-image",
+    "gemini-2.5-flash-image",
+]
+
+
+def _aspect_ratio(w: int, h: int) -> str:
+    choices = {"21:9": 21 / 9, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "3:4": 3 / 4, "9:16": 9 / 16}
+    return min(choices, key=lambda k: abs(choices[k] - w / max(h, 1)))
+
+
+def _fetch_gemini_image(en: str, w: int, h: int, mode: str, line1: str, line2: str,
+                        timeout: int) -> tuple[bytes, str]:
+    """Gemini 原生生图备用通道（复用 GEMINI_API_KEY），返回 (图片字节, 通道标签)。"""
+    gkey = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not gkey:
+        raise RuntimeError("缺少 GEMINI_API_KEY")
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": en}]}],
+        "generationConfig": {
+            "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": {"aspectRatio": _aspect_ratio(w, h)},
+        },
+    }
+    errors = []
+    for model in GEMINI_IMAGE_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gkey}"
+        try:
+            obj = _cf_post(url, body, "", timeout=min(timeout, 180))
+            cands = obj.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
+            raw = next((p.get("inlineData", {}).get("data") for p in parts
+                        if isinstance(p, dict) and (p.get("inlineData") or {}).get("data")), None)
+            if not raw:
+                errors.append(f"{model}:no image")
+                continue
+            im = Image.open(io.BytesIO(base64.b64decode(raw)))
+            if im.size != (w, h):
+                im = im.resize((w, h), Image.LANCZOS)
+            if mode == "cover" and (line1 or line2):
+                im = _overlay_cover_text(im, line1, line2)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            data = buf.getvalue()
+            if len(data) < 2048:
+                errors.append(f"{model}:too small")
+                continue
+            return data, "gemini:" + model
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{model}:{type(e).__name__}:{str(e)[:80]}")
+    raise RuntimeError("Gemini 生图失败: " + " | ".join(errors[-4:]))
 
 
 def main() -> int:
@@ -271,13 +342,19 @@ def main() -> int:
     t0 = time.time()
     errors: list[str] = []
 
-    # 0. 主通道：Cloudflare Workers AI 免费生图（失败自动降级 Pollinations）
     cf_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
     cf_account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    try:
+        en = _cf_translate(prompt, empty_left=(args.mode == "cover"), token=cf_token, account=cf_account)
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"translate: {e}")
+        en = prompt
+
+    # 0. 主通道：Cloudflare Workers AI 免费生图（失败自动降级 Gemini / Pollinations）
     if cf_token and cf_account:
         try:
             data, label = _fetch_workers_ai(
-                prompt, width, height, args.mode,
+                en, width, height, args.mode,
                 args.overlay_line1, args.overlay_line2,
                 cf_token, cf_account, args.timeout,
             )
@@ -295,6 +372,28 @@ def main() -> int:
             return 0
         except Exception as e:  # noqa: BLE001
             errors.append(f"workers-ai: {e}")
+
+    # 0.5 备用通道：Gemini 原生生图（复用已有 GEMINI_API_KEY，Workers AI 额度耗尽时接力）
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        try:
+            data, label = _fetch_gemini_image(
+                en, width, height, args.mode,
+                args.overlay_line1, args.overlay_line2, args.timeout,
+            )
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            ext = out_path.suffix.lower()
+            if ext in (".jpg", ".jpeg"):
+                im.convert("RGB").save(out_path, format="JPEG", quality=95)
+            else:
+                im.save(out_path, format="PNG")
+            print(
+                f"OK {out_path} channel={label} size={im.width}x{im.height} seed={seed} bytes={out_path.stat().st_size} elapsed={time.time() - t0:.1f}s",
+                flush=True,
+            )
+            return 0
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"gemini-image: {e}")
 
     for label, url, headers in attempts:
         try:
