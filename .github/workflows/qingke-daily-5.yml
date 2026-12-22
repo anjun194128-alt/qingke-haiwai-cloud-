@@ -46,6 +46,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WECHAT_1_APPID: ${{ secrets.WECHAT_1_APPID }}
           WECHAT_1_APPSECRET: ${{ secrets.WECHAT_1_APPSECRET }}
           WECHAT_1_API_BASE: ${{ secrets.WECHAT_1_API_BASE || 'https://wechat.aiworkskills.cn' }}

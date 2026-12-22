@@ -48,6 +48,18 @@ TEXT_MODELS = [
     "openai/gpt-6.2-astra",
 ]
 
+# Cloudflare Workers AI 免费通道模型（2026-12-22 实测均在 Workers Free plan 可用、中文正常）
+CF_TEXT_MODELS = [
+    "@cf/openai/gpt-oss-120b",
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/meta/llama-4-scout-17b-16e-instruct",
+    "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    "@cf/aisingapore/gemma-sea-lion-v4-27b-it",
+    "@cf/meta/llama-3.1-8b-instruct",
+    "@cf/mistral/mistral-7b-instruct-v0.2-lora",
+    "@cf/qwen/qwen2.5-coder-32b-instruct",
+]
+
 
 def load_env_key(name: str) -> str:
     val = os.environ.get(name, "").strip()
@@ -183,6 +195,61 @@ def scan_boards(records_dir: Path) -> list[dict]:
     return all_items
 
 
+def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = False,
+                    temperature: float = 0.7) -> str | None:
+    """Cloudflare Workers AI 免费文本通道（CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）。
+    返回生成文本，全部失败返回 None；不抛异常，交给后续 Pollinations 兜底。"""
+    token = load_env_key("CLOUDFLARE_API_TOKEN")
+    account = load_env_key("CLOUDFLARE_ACCOUNT_ID")
+    if not token or not account:
+        print("[LLM] Workers AI 未配置（缺少 CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）", flush=True)
+        return None
+    sys_p = system_prompt
+    if expect_json:
+        sys_p += "\n只输出一个合法 JSON 对象，不要任何解释或代码围栏。"
+    messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
+    last_err = None
+    for model in CF_TEXT_MODELS:
+        payload = {"messages": messages, "temperature": temperature, "max_tokens": 4096}
+        req = urllib.request.Request(
+            f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "User-Agent": "qingke-cloud/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                obj = json.loads(resp.read().decode("utf-8"))
+            if not obj.get("success"):
+                last_err = f"{model}: {str(obj.get('errors'))[:150]}"
+                print(f"[LLM WARN] workers-ai {last_err}", flush=True)
+                continue
+            result = obj.get("result") or {}
+            content = ""
+            try:
+                content = result["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError):
+                content = result.get("response") or ""
+            if isinstance(content, (dict, list)):
+                content = json.dumps(content, ensure_ascii=False)
+            content = str(content).strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content).strip()
+            if content:
+                print(f"[LLM] OK model=workers-ai:{model} chars={len(content)}", flush=True)
+                return content
+            last_err = f"{model}: empty response"
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            print(f"[LLM WARN] workers-ai {last_err}", flush=True)
+            time.sleep(1)
+    print(f"[LLM WARN] Workers AI 通道全部失败: {last_err}", flush=True)
+    return None
+
+
 def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
     last_err = None
     # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
@@ -200,10 +267,15 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
                 print(f"[LLM WARN] {last_err}", flush=True)
                 time.sleep(1.5)
 
+    # 1.5 Cloudflare Workers AI 免费通道（Gemini 全挂时的首要兜底）
+    cf_out = call_workers_ai(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
+    if cf_out:
+        return cf_out
+
     # 2. 兜底走 Pollinations 文本接口
     api_key = load_env_key("POLLINATIONS_API_KEY")
     if not api_key:
-        raise RuntimeError(f"Gemini 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
+        raise RuntimeError(f"Gemini 与 Workers AI 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
 
     for model in TEXT_MODELS:
         payload: dict = {
