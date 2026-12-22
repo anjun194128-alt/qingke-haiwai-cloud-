@@ -260,6 +260,10 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
                 from deai_pipeline import _chat_gemini
                 out = _chat_gemini(gemini_key, gm, system_prompt, user_prompt, temperature=temperature, expect_json=expect_json)
                 if out and out.strip():
+                    if expect_json and _repair_json_candidate(out) is None:
+                        last_err = f"gemini:{gm}: 非合法/截断 JSON ({len(out)} chars)"
+                        print(f"[LLM WARN] {last_err}", flush=True)
+                        continue
                     print(f"[LLM] OK model=gemini:{gm} chars={len(out)}", flush=True)
                     return out.strip()
             except Exception as e:
@@ -269,7 +273,7 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
 
     # 1.5 Cloudflare Workers AI 免费通道（Gemini 全挂时的首要兜底）
     cf_out = call_workers_ai(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
-    if cf_out:
+    if cf_out and (not expect_json or _repair_json_candidate(cf_out) is not None):
         return cf_out
 
     # 2. 兜底走 Pollinations 文本接口
@@ -303,7 +307,9 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
             with urllib.request.urlopen(req, timeout=180) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
                 content = obj["choices"][0]["message"]["content"]
-                if content and content.strip() and "more than your balance" not in content and "enter.pollinations.ai/top-up" not in content:
+                if (content and content.strip()
+                        and "more than your balance" not in content and "enter.pollinations.ai/top-up" not in content
+                        and (not expect_json or _repair_json_candidate(content) is not None)):
                     print(f"[LLM] OK model={model} chars={len(content)}", flush=True)
                     return content.strip()
                 last_err = f"{model}: balance/empty response"
@@ -314,19 +320,71 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
     raise RuntimeError(f"所有云端文本模型调用失败: {last_err}")
 
 
-def extract_json(raw: str) -> dict:
-    raw = raw.strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```[a-zA-Z]*\n", "", raw)
-        raw = re.sub(r"\n```$", "", raw).strip()
+def _json_loads_lenient(s: str) -> dict | None:
+    """strict=False 容许字符串内未转义的控制字符（模型常在长正文里直接塞换行）。"""
     try:
-        # strict=False 容许字符串内未转义的控制字符（模型常在长正文里直接塞换行）
-        return json.loads(raw, strict=False)
-    except Exception:
-        m = re.search(r"\{.*\}", raw, re.S)
-        if not m:
-            raise ValueError(f"无法解析 JSON: {raw[:300]}")
-        return json.loads(m.group(0), strict=False)
+        obj = json.loads(s, strict=False)
+        return obj if isinstance(obj, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _repair_json_candidate(raw: str, aggressive: bool = False) -> dict | None:
+    """修复 LLM 常见 JSON 输出问题：代码围栏、尾随逗号、截断未闭合。"""
+    s = re.sub(r"^```(?:json)?\s*", "", str(raw or "").strip(), flags=re.I)
+    s = re.sub(r"\s*```$", "", s).strip()
+    i, j = s.find("{"), s.rfind("}")
+    if i < 0:
+        return None
+    # 输出被截断时可能连一个 } 都没有，此时从首个 { 起尝试补全
+    s = s[i:j + 1] if j > i else s[i:]
+    if '":' not in s and '": ' not in s:
+        return None
+    s = re.sub(r",\s*([}\]])", r"\1", s)
+    obj = _json_loads_lenient(s)
+    if obj is not None:
+        return obj
+    # 输出被 max_tokens 截断：按括号栈补齐闭合符
+    stack: list[str] = []
+    in_str, esc = False, False
+    for ch in s:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch in "{[":
+                stack.append(ch)
+            elif ch in "}]" and stack and ((ch == "}" and stack[-1] == "{") or (ch == "]" and stack[-1] == "[")):
+                stack.pop()
+    if in_str:
+        s += '"'
+    if s.endswith("\\") and not s.endswith("\\\\"):
+        s = s[:-1]
+    while stack:
+        s += "}" if stack.pop() == "{" else "]"
+    obj = _json_loads_lenient(s)
+    if obj is not None:
+        return obj
+    if aggressive:
+        return _json_loads_lenient(re.sub(r",\s*([}\]])", r"\1", s.replace('\\"', '"')))
+    return None
+
+
+def extract_json(raw: str) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    s = str(raw or "").strip()
+    for attempt in range(3):
+        obj = _json_loads_lenient(s) if attempt == 0 else _repair_json_candidate(s, aggressive=(attempt == 2))
+        if obj is not None:
+            return obj
+    raise ValueError(f"无法解析 JSON: {s[:300]}")
 
 
 def select_topics(candidates: list[dict], history_titles: list[str], count: int, today_str: str) -> list[dict]:
@@ -432,7 +490,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
         "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
         "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
         f"{PROMPT_ENHANCER_RULES}\n"
-        "只返回严格 JSON。"
+        "只输出严格合法且完整闭合的 JSON 对象，不要 markdown 代码块、不要任何解释文字，务必确保字符串与括号全部闭合。"
     )
     fb_block = f"\n【上一轮门禁未通过，请逐条修正】\n{feedback}\n" if feedback else ""
     usr_p = f"""请围绕以下选题撰写完整成稿包（日期 {today_str}）：
@@ -460,7 +518,23 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
   ],
   "article_md": "完整 markdown 正文（含 ## 小标题、[[Y]]/[[O]]、[[IMG1]]..[[IMG12]]、[[COMIC]]）"
 }}"""
-    return extract_json(call_llm(sys_p, usr_p, expect_json=True, temperature=0.72))
+    last_err = None
+    for retry in range(3):
+        extra = (
+            f"\n【上次输出无法解析为合法闭合 JSON，请只输出完整 JSON：{str(last_err)[:160]}】"
+            if last_err else ""
+        )
+        try:
+            spec = extract_json(call_llm(sys_p, usr_p + extra, expect_json=True, temperature=0.72))
+            if spec.get("article_md") and len(str(spec["article_md"])) >= 500:
+                return spec
+            last_err = f"article_md 缺失或过短({len(str(spec.get('article_md', '')))} chars)"
+            print(f"[SPEC WARN] 第 {retry + 1} 次：{last_err}", flush=True)
+        except (ValueError, json.JSONDecodeError, RuntimeError) as e:
+            last_err = e
+            print(f"[SPEC WARN] 第 {retry + 1} 次 JSON 解析失败：{str(e)[:180]}", flush=True)
+        time.sleep(2)
+    raise RuntimeError(f"成稿包 JSON 连续 3 次失败：{last_err}")
 
 
 def search_wikimedia_image(query: str, used_hashes: set[str]) -> tuple[bytes | None, str]:

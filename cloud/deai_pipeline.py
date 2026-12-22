@@ -44,32 +44,44 @@ def _get_gemini_key() -> str:
     return ""
 
 
-def _chat_gemini(gemini_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.85, expect_json: bool = False) -> str:
+def _chat_gemini(gemini_key: str, model: str, system_prompt: str, user_prompt: str, temperature: float = 0.85,
+                 expect_json: bool = False, max_output_tokens: int = 16384) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-    gen_cfg: dict = {"temperature": temperature}
+    gen_cfg: dict = {"temperature": temperature, "maxOutputTokens": max_output_tokens}
     if expect_json and not model.startswith("gemma"):
         gen_cfg["responseMimeType"] = "application/json"
-    if model.startswith("gemma"):
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
-            "generationConfig": gen_cfg,
-        }
-    else:
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": gen_cfg,
-        }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "qingke-wechat-writer/2.0"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=180) as r:
-        obj = json.loads(r.read().decode("utf-8"))
-        parts = obj["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+
+    def _post(cfg: dict) -> str:
+        if model.startswith("gemma"):
+            payload = {
+                "contents": [{"role": "user", "parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
+                "generationConfig": cfg,
+            }
+        else:
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": cfg,
+            }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "qingke-wechat-writer/2.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=180) as r:
+            obj = json.loads(r.read().decode("utf-8"))
+            parts = obj["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+
+    try:
+        return _post(gen_cfg)
+    except Exception as e:  # noqa: BLE001
+        # 部分模型不接受 16384，自动降级到 8192
+        if getattr(e, "code", None) == 400 and max_output_tokens != 8192:
+            gen_cfg["maxOutputTokens"] = 8192
+            return _post(gen_cfg)
+        raise
 
 
 def _read_ww(rel: str) -> str:
