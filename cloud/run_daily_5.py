@@ -612,6 +612,8 @@ def generate_cover(article_dir: Path, spec: dict) -> Path:
         "--out", str(raw_cover),
         "--width", "1536",
         "--height", "654",
+        "--overlay-line1", line1,
+        "--overlay-line2", line2,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
@@ -625,7 +627,7 @@ def generate_cover(article_dir: Path, spec: dict) -> Path:
     (article_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
     shutil.copy2(final_cover, article_dir / "imgs" / "final" / "cover.jpg")
     (article_dir / "cover-verify.md").write_text(
-        f"# 封面核验留痕\n- 通道：Pollinations 云端 Z-Image-Turbo（1536x654 直出 → 900x383 等比零裁窗）\n"
+        f"# 封面核验留痕\n- 通道：Cloudflare Workers AI 主通道（无字底图 + PIL 叠字）→ Pollinations 降级（1536x654 → 900x383 等比零裁窗）\n"
         f"- 钩子第一行：`{line1}`\n- 钩子第二行：`{line2}`\n- 生成输出：`{res.stdout.strip()}`\n",
         encoding="utf-8",
     )

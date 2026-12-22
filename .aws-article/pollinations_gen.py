@@ -16,9 +16,13 @@ pollinations_gen.py — 账号1「倾刻海外」云端 AI 生图通道（Pollin
 from __future__ import annotations
 
 import argparse
+import base64
 import io
+import json
 import os
 import random
+import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -26,9 +30,22 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+CF_IMAGE_MODELS = [
+    "@cf/leonardo/lucid-origin",             # 支持自定义 width/height
+    "@cf/black-forest-labs/flux-1-schnell",  # 仅默认 1024x1024
+]
+CF_TEXT_MODEL = "@cf/openai/gpt-oss-120b"
+FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+    "C:/Windows/Fonts/msyhbd.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+]
 
 COVER_MODELS = [
     "tongyi-mai/z-image-turbo",
@@ -113,8 +130,110 @@ def build_attempts(
     return attempts
 
 
+def _cf_post(url: str, body: dict, token: str, timeout: int = 180) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _cf_translate(prompt: str, empty_left: bool, token: str, account: str) -> str:
+    """Workers AI 生图模型对中文遵循度差，先翻译成精准英文无字提示词。"""
+    if not re.search(r"[\u4e00-\u9fff]", prompt):
+        return prompt
+    rule = (
+        "Translate the following Chinese image-generation prompt into ONE concise, vivid English prompt "
+        "for a text-to-image model. Output ONLY the English prompt, no quotes, no explanation. "
+        "Preserve the exact subject, composition, colors, lighting and cinematic style. "
+        "CRITICAL: Describe ONLY the visual scene; DO NOT include any text, letters, words, captions, "
+        "numbers, logos, watermarks or typography. "
+    )
+    if empty_left:
+        rule += ("Keep the left two thirds dark and empty for later text overlay; place the main subject "
+                 "in the right third. ")
+    else:
+        rule += "Center the main subjects and fill the entire frame edge to edge with no empty split blocks. "
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{CF_TEXT_MODEL}"
+    obj = _cf_post(url, {"messages": [
+        {"role": "system", "content": rule},
+        {"role": "user", "content": prompt},
+    ], "max_tokens": 600, "temperature": 0.3}, token, timeout=90)
+    res = obj.get("result") or {}
+    try:
+        txt = res["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        txt = res.get("response") or ""
+    txt = str(txt).strip().strip('"').replace("\n", " ")
+    if len(txt) < 10 or re.search(r"[\u4e00-\u9fff]", txt):
+        raise RuntimeError("Workers AI 英文提示词翻译失败: " + txt[:100])
+    return txt[:1200]
+
+
+def _overlay_cover_text(im: Image.Image, line1: str, line2: str) -> Image.Image:
+    """无字底图上叠加两行封面大字，保证一字不差。"""
+    fpath = next((p for p in FONT_CANDIDATES if pathlib.Path(p).is_file()), None)
+    if not fpath:
+        raise RuntimeError("未找到中文字体（云端需 apt install fonts-noto-cjk）")
+    im = im.convert("RGB")
+    w, h = im.size
+    d = ImageDraw.Draw(im)
+    x0, x1 = int(w * 0.05), int(w * 0.65)
+    y0, y1 = int(h * 0.12), int(h * 0.88)
+    box_w, box_h = x1 - x0, y1 - y0
+    size = int(min(box_w / max(len(line1), len(line2), 1) * 0.98, box_h / 2.5))
+    size = max(28, min(size, 150))
+    f = ImageFont.truetype(fpath, size)
+    for idx, line in enumerate((line1, line2)):
+        if not line:
+            continue
+        tw = d.textlength(line, font=f)
+        x = x0 + (box_w - tw) / 2
+        y = y0 + (idx + 0.5) * (box_h / 2) - size * 0.62
+        d.text((x + 3, y + 3), line, font=f, fill=(18, 16, 12))
+        d.text((x, y), line, font=f, fill=(248, 236, 205) if idx == 0 else (240, 208, 140))
+    return im
+
+
+def _fetch_workers_ai(prompt: str, w: int, h: int, mode: str, line1: str, line2: str,
+                      token: str, account: str, timeout: int) -> tuple[bytes, str]:
+    """Cloudflare Workers AI 免费生图主通道，返回 (图片字节, 通道标签)。"""
+    en = _cf_translate(prompt, empty_left=(mode == "cover"), token=token, account=account)
+    base = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/"
+    errors = []
+    for model in CF_IMAGE_MODELS:
+        body = {"prompt": en}
+        if "lucid-origin" in model:
+            body.update({"width": w, "height": h})
+        try:
+            obj = _cf_post(base + model, body, token, timeout=timeout)
+            if not obj.get("success"):
+                errors.append(f"{model}:{str(obj.get('errors'))[:100]}")
+                continue
+            res = obj.get("result") or {}
+            raw = res.get("image") if isinstance(res, dict) else None
+            if not raw:
+                errors.append(f"{model}:no image")
+                continue
+            data = base64.b64decode(str(raw).split(",")[-1])
+            im = Image.open(io.BytesIO(data))
+            if im.size != (w, h):
+                im = im.resize((w, h), Image.LANCZOS)
+            if mode == "cover" and (line1 or line2):
+                im = _overlay_cover_text(im, line1, line2)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue(), "workers-ai:" + model
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{model}:{type(e).__name__}:{str(e)[:80]}")
+    raise RuntimeError("Workers AI 生图失败: " + " | ".join(errors[-4:]))
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Pollinations 云端 AI 生图（封面 / 四格漫画）")
+    ap = argparse.ArgumentParser(description="Cloudflare Workers AI 主通道 + Pollinations 降级的云端 AI 生图（封面 / 四格漫画）")
     ap.add_argument("--mode", choices=["cover", "comic"], default="cover")
     ap.add_argument("--prompt", default="")
     ap.add_argument("--prompt-file", default="")
@@ -124,6 +243,8 @@ def main() -> int:
     ap.add_argument("--model", default="")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--overlay-line1", default="")
+    ap.add_argument("--overlay-line2", default="")
     args = ap.parse_args()
 
     prompt = args.prompt.strip()
@@ -149,6 +270,32 @@ def main() -> int:
 
     t0 = time.time()
     errors: list[str] = []
+
+    # 0. 主通道：Cloudflare Workers AI 免费生图（失败自动降级 Pollinations）
+    cf_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    cf_account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    if cf_token and cf_account:
+        try:
+            data, label = _fetch_workers_ai(
+                prompt, width, height, args.mode,
+                args.overlay_line1, args.overlay_line2,
+                cf_token, cf_account, args.timeout,
+            )
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            ext = out_path.suffix.lower()
+            if ext in (".jpg", ".jpeg"):
+                im.convert("RGB").save(out_path, format="JPEG", quality=95)
+            else:
+                im.save(out_path, format="PNG")
+            print(
+                f"OK {out_path} channel={label} size={im.width}x{im.height} seed={seed} bytes={out_path.stat().st_size} elapsed={time.time() - t0:.1f}s",
+                flush=True,
+            )
+            return 0
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"workers-ai: {e}")
+
     for label, url, headers in attempts:
         try:
             raw = fetch_image(url, headers, args.timeout)
