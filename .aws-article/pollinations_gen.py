@@ -303,6 +303,112 @@ def _fetch_gemini_image(en: str, w: int, h: int, mode: str, line1: str, line2: s
     raise RuntimeError("Gemini 生图失败: " + " | ".join(errors[-4:]))
 
 
+MODELSCOPE_IMAGE_MODELS = [
+    "Qwen/Qwen-Image-2.1",
+    "Qwen/Qwen-Image",
+]
+
+
+def _ms_size(w: int, h: int) -> str:
+    """魔搭文生图尺寸按 16 像素对齐，取回后统一 resize 到目标尺寸。"""
+    ww = max(512, min(2048, int(round(w / 16) * 16)))
+    hh = max(512, min(2048, int(round(h / 16) * 16)))
+    return f"{ww}x{hh}"
+
+
+def _ms_post(url: str, body: dict, token: str, extra_headers: dict[str, str] | None = None,
+             timeout: int = 120) -> dict:
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _ms_get(url: str, token: str, extra_headers: dict[str, str] | None = None,
+            timeout: int = 60) -> dict:
+    headers = {"Authorization": "Bearer " + token}
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_modelscope_image(en: str, w: int, h: int, mode: str, line1: str, line2: str,
+                            timeout: int) -> tuple[bytes, str]:
+    """魔搭 API-Inference 文生图备用通道（1 魔粒/次，异步任务模式），返回 (图片字节, 通道标签)。"""
+    key = os.environ.get("MODELSCOPE_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("缺少 MODELSCOPE_API_KEY")
+    base = "https://api-inference.modelscope.cn"
+    size = _ms_size(w, h)
+    errors = []
+    for model in MODELSCOPE_IMAGE_MODELS:
+        try:
+            obj = _ms_post(
+                base + "/v1/images/generations",
+                {"model": model, "prompt": en, "size": size},
+                key, {"X-ModelScope-Async-Mode": "true"}, timeout=60,
+            )
+            url = None
+            tid = obj.get("task_id")
+            if tid:
+                deadline = time.time() + min(timeout, 300)
+                while time.time() < deadline:
+                    so = _ms_get(
+                        f"{base}/v1/tasks/{tid}", key,
+                        {"X-ModelScope-Task-Type": "image_generation"}, timeout=60,
+                    )
+                    status = str(so.get("task_status") or "").upper()
+                    if status in ("SUCCEED", "SUCCESS", "COMPLETED"):
+                        imgs = so.get("output_images") or []
+                        url = imgs[0] if imgs else None
+                        break
+                    if status in ("FAILED", "CANCELLED", "ERROR"):
+                        errors.append(f"{model}:task{status}:{str(so)[:120]}")
+                        break
+                    time.sleep(3)
+            else:
+                imgs = obj.get("images") or (obj.get("data") or [])
+                if imgs:
+                    first = imgs[0]
+                    url = first.get("url") if isinstance(first, dict) else first
+                    if isinstance(first, dict) and first.get("b64_json"):
+                        url = "data:image/png;base64," + first["b64_json"]
+            if not url:
+                errors.append(f"{model}:no image url")
+                continue
+            if str(url).startswith("data:"):
+                data = base64.b64decode(str(url).split(",", 1)[-1])
+                im = Image.open(io.BytesIO(data))
+                im.load()
+            elif str(url).startswith("http"):
+                data = fetch_image(str(url), {}, 90)
+                im = Image.open(io.BytesIO(data))
+            else:
+                data = base64.b64decode(str(url))
+                im = Image.open(io.BytesIO(data))
+                im.load()
+            if im.size != (w, h):
+                im = im.resize((w, h), Image.LANCZOS)
+            if mode == "cover" and (line1 or line2):
+                im = _overlay_cover_text(im, line1, line2)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            out = buf.getvalue()
+            if len(out) < 2048:
+                errors.append(f"{model}:too small")
+                continue
+            return out, "modelscope:" + model
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{model}:{type(e).__name__}:{str(e)[:80]}")
+    raise RuntimeError("魔搭生图失败: " + " | ".join(errors[-4:]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Cloudflare Workers AI 主通道 + Pollinations 降级的云端 AI 生图（封面 / 四格漫画）")
     ap.add_argument("--mode", choices=["cover", "comic"], default="cover")
@@ -372,6 +478,28 @@ def main() -> int:
             return 0
         except Exception as e:  # noqa: BLE001
             errors.append(f"workers-ai: {e}")
+
+    # 0.3 备用通道：魔搭文生图（1 魔粒/次，绑定阿里云后每日 250 魔粒）
+    if os.environ.get("MODELSCOPE_API_KEY", "").strip():
+        try:
+            data, label = _fetch_modelscope_image(
+                en, width, height, args.mode,
+                args.overlay_line1, args.overlay_line2, args.timeout,
+            )
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            ext = out_path.suffix.lower()
+            if ext in (".jpg", ".jpeg"):
+                im.convert("RGB").save(out_path, format="JPEG", quality=95)
+            else:
+                im.save(out_path, format="PNG")
+            print(
+                f"OK {out_path} channel={label} size={im.width}x{im.height} seed={seed} bytes={out_path.stat().st_size} elapsed={time.time() - t0:.1f}s",
+                flush=True,
+            )
+            return 0
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"modelscope: {e}")
 
     # 0.5 备用通道：Gemini 原生生图（复用已有 GEMINI_API_KEY，Workers AI 额度耗尽时接力）
     if os.environ.get("GEMINI_API_KEY", "").strip():
