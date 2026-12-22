@@ -60,6 +60,21 @@ CF_TEXT_MODELS = [
     "@cf/qwen/qwen2.5-coder-32b-instruct",
 ]
 
+# 魔搭 ModelScope API-Inference 免费备用文本通道（2026-12-22 接入）
+# 每日发放魔粒，按次扣费；主推 1 魔粒/次的主流模型，旗舰 2 魔粒/次放后面
+MODELSCOPE_API_BASE = "https://api-inference.modelscope.cn/v1"
+MODELSCOPE_TEXT_MODELS = [
+    "Qwen/Qwen4-35B-A3B",
+    "Qwen/Qwen3.8-Flash-Next",
+    "ZhipuAI/GLM-4.7-Flash",
+    "stepfun-ai/Step-3.5-Flash",
+    "Qwen/Qwen3.8-27B",
+    "Qwen/Qwen3.5-35B-A3B",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "Qwen/Qwen3.5-122B-A10B",
+]
+
 
 def load_env_key(name: str) -> str:
     val = os.environ.get(name, "").strip()
@@ -250,6 +265,62 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
     return None
 
 
+def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = False,
+                    temperature: float = 0.7) -> str | None:
+    """魔搭 ModelScope API-Inference 免费备用文本通道（MODELSCOPE_API_KEY / MODELSCOPE_SDK_TOKEN）。
+    OpenAI 兼容接口，返回生成文本；全部失败返回 None，交给后续 Pollinations 兜底。"""
+    token = load_env_key("MODELSCOPE_API_KEY") or load_env_key("MODELSCOPE_SDK_TOKEN")
+    if not token:
+        print("[LLM] ModelScope 未配置（缺少 MODELSCOPE_API_KEY）", flush=True)
+        return None
+    sys_p = system_prompt
+    if expect_json:
+        sys_p += "\n只输出一个合法 JSON 对象，不要任何解释或代码围栏。"
+    messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
+    last_err = None
+    for model in MODELSCOPE_TEXT_MODELS:
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": 4096,
+        }
+        req = urllib.request.Request(
+            f"{MODELSCOPE_API_BASE}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "User-Agent": "qingke-cloud/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                obj = json.loads(resp.read().decode("utf-8"))
+            content = obj["choices"][0]["message"]["content"] or ""
+            content = str(content).strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content).strip()
+            if content and (not expect_json or _repair_json_candidate(content) is not None):
+                print(f"[LLM] OK model=modelscope:{model} chars={len(content)}", flush=True)
+                return content
+            last_err = f"{model}: empty/invalid json"
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:180]
+            last_err = f"{model}: HTTP {e.code} {body}"
+            if e.code in (401, 403):
+                print(f"[LLM WARN] ModelScope 令牌无效，停止重试: {last_err}", flush=True)
+                break
+            if e.code == 429:
+                print(f"[LLM WARN] ModelScope 限额/魔粒不足，切换下一模型: {last_err}", flush=True)
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            print(f"[LLM WARN] modelscope {last_err}", flush=True)
+            time.sleep(1)
+    print(f"[LLM WARN] ModelScope 通道全部失败: {last_err}", flush=True)
+    return None
+
+
 def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
     last_err = None
     # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
@@ -276,10 +347,15 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
     if cf_out and (not expect_json or _repair_json_candidate(cf_out) is not None):
         return cf_out
 
+    # 1.6 魔搭 ModelScope API-Inference 免费备用通道（Workers AI 额度耗尽时接力）
+    ms_out = call_modelscope(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
+    if ms_out and (not expect_json or _repair_json_candidate(ms_out) is not None):
+        return ms_out
+
     # 2. 兜底走 Pollinations 文本接口
     api_key = load_env_key("POLLINATIONS_API_KEY")
     if not api_key:
-        raise RuntimeError(f"Gemini 与 Workers AI 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
+        raise RuntimeError(f"Gemini、Workers AI 与 ModelScope 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
 
     for model in TEXT_MODELS:
         payload: dict = {
