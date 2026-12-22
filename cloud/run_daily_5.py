@@ -212,7 +212,7 @@ def scan_boards(records_dir: Path) -> list[dict]:
 
 
 def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = False,
-                    temperature: float = 0.7) -> str | None:
+                    temperature: float = 0.7, max_tokens: int = 4096) -> str | None:
     """Cloudflare Workers AI 免费文本通道（CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID）。
     返回生成文本，全部失败返回 None；不抛异常，交给后续 Pollinations 兜底。"""
     token = load_env_key("CLOUDFLARE_API_TOKEN")
@@ -226,7 +226,7 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
     messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
     last_err = None
     for model in CF_TEXT_MODELS:
-        payload = {"messages": messages, "temperature": temperature, "max_tokens": 4096}
+        payload = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
         req = urllib.request.Request(
             f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
             data=json.dumps(payload).encode("utf-8"),
@@ -267,7 +267,7 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
 
 
 def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = False,
-                    temperature: float = 0.7) -> str | None:
+                    temperature: float = 0.7, max_tokens: int = 4096) -> str | None:
     """魔搭 ModelScope API-Inference 免费备用文本通道（MODELSCOPE_API_KEY / MODELSCOPE_SDK_TOKEN）。
     OpenAI 兼容接口，返回生成文本；全部失败返回 None，交给后续 Pollinations 兜底。"""
     token = load_env_key("MODELSCOPE_API_KEY") or load_env_key("MODELSCOPE_SDK_TOKEN")
@@ -284,7 +284,7 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": 4096,
+            "max_tokens": max_tokens,
         }
         req = urllib.request.Request(
             f"{MODELSCOPE_API_BASE}/chat/completions",
@@ -322,42 +322,13 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
     return None
 
 
-def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
-    last_err = None
-    # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
-    gemini_key = load_env_key("GEMINI_API_KEY")
-    if gemini_key:
-        for gm in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemma-4-31b-it"):
-            try:
-                from deai_pipeline import _chat_gemini
-                out = _chat_gemini(gemini_key, gm, system_prompt, user_prompt, temperature=temperature, expect_json=expect_json)
-                if out and out.strip():
-                    if expect_json and _repair_json_candidate(out) is None:
-                        last_err = f"gemini:{gm}: 非合法/截断 JSON ({len(out)} chars)"
-                        print(f"[LLM WARN] {last_err}", flush=True)
-                        continue
-                    print(f"[LLM] OK model=gemini:{gm} chars={len(out)}", flush=True)
-                    return out.strip()
-            except Exception as e:
-                last_err = f"gemini:{gm}: {e}"
-                print(f"[LLM WARN] {last_err}", flush=True)
-                time.sleep(1.5)
-
-    # 1.5 Cloudflare Workers AI 免费通道（Gemini 全挂时的首要兜底）
-    cf_out = call_workers_ai(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
-    if cf_out and (not expect_json or _repair_json_candidate(cf_out) is not None):
-        return cf_out
-
-    # 1.6 魔搭 ModelScope API-Inference 免费备用通道（Workers AI 额度耗尽时接力）
-    ms_out = call_modelscope(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
-    if ms_out and (not expect_json or _repair_json_candidate(ms_out) is not None):
-        return ms_out
-
-    # 2. 兜底走 Pollinations 文本接口
+def call_pollinations(system_prompt: str, user_prompt: str, expect_json: bool = False,
+                      temperature: float = 0.7) -> str:
+    """Pollinations 文本兜底通道，全部失败抛 RuntimeError。"""
     api_key = load_env_key("POLLINATIONS_API_KEY")
     if not api_key:
-        raise RuntimeError(f"Gemini、Workers AI 与 ModelScope 调用失败({last_err})且缺少 POLLINATIONS_API_KEY")
-
+        raise RuntimeError("缺少 POLLINATIONS_API_KEY")
+    last_err = None
     for model in TEXT_MODELS:
         payload: dict = {
             "model": model,
@@ -394,7 +365,60 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
             last_err = f"{model}: {e}"
             print(f"[LLM WARN] {last_err}", flush=True)
             time.sleep(2)
-    raise RuntimeError(f"所有云端文本模型调用失败: {last_err}")
+    raise RuntimeError(f"Pollinations 全部模型失败: {last_err}")
+
+
+def call_backup_queue(system_prompt: str, user_prompt: str, expect_json: bool = False,
+                      temperature: float = 0.7, max_tokens: int = 4096) -> tuple[str, str]:
+    """Gemini 之外的备用文本队列：Cloudflare Workers AI → 魔搭 ModelScope → Pollinations。
+    返回 (生成文本, 通道标签)；全部失败抛 RuntimeError。供 call_llm 与 deai_pipeline 共用。"""
+    errors: list[str] = []
+    cf_out = call_workers_ai(system_prompt, user_prompt, expect_json=expect_json,
+                             temperature=temperature, max_tokens=max_tokens)
+    if cf_out and (not expect_json or _repair_json_candidate(cf_out) is not None):
+        return cf_out, "workers-ai"
+    errors.append("workers-ai 未产出")
+
+    ms_out = call_modelscope(system_prompt, user_prompt, expect_json=expect_json,
+                             temperature=temperature, max_tokens=max_tokens)
+    if ms_out and (not expect_json or _repair_json_candidate(ms_out) is not None):
+        return ms_out, "modelscope"
+    errors.append("modelscope 未产出")
+
+    try:
+        return call_pollinations(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature), "pollinations"
+    except Exception as e:  # noqa: BLE001
+        errors.append(str(e))
+    raise RuntimeError("备用文本队列全部失败: " + " | ".join(errors))
+
+
+def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
+    last_err = None
+    # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
+    gemini_key = load_env_key("GEMINI_API_KEY")
+    if gemini_key:
+        for gm in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemma-4-31b-it"):
+            try:
+                from deai_pipeline import _chat_gemini
+                out = _chat_gemini(gemini_key, gm, system_prompt, user_prompt, temperature=temperature, expect_json=expect_json)
+                if out and out.strip():
+                    if expect_json and _repair_json_candidate(out) is None:
+                        last_err = f"gemini:{gm}: 非合法/截断 JSON ({len(out)} chars)"
+                        print(f"[LLM WARN] {last_err}", flush=True)
+                        continue
+                    print(f"[LLM] OK model=gemini:{gm} chars={len(out)}", flush=True)
+                    return out.strip()
+            except Exception as e:
+                last_err = f"gemini:{gm}: {e}"
+                print(f"[LLM WARN] {last_err}", flush=True)
+                time.sleep(1.5)
+
+    # 2. 统一备用队列：Workers AI → 魔搭 → Pollinations
+    try:
+        out, _via = call_backup_queue(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature)
+        return out
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Gemini 与备用队列均失败({last_err}): {e}") from e
 
 
 def _json_loads_lenient(s: str) -> dict | None:
@@ -657,8 +681,9 @@ def search_wikimedia_image(query: str, used_hashes: set[str]) -> tuple[bytes | N
 
 def humanize_article_md(md_text: str, topic: dict) -> str:
     """第二阶段跨模型去 AI 指纹重写（不同模型家族 + 高温度，打破豆腐块段长与对称句式）。"""
+    from deai_pipeline import _any_text_channel_ready
     api_key = load_env_key("POLLINATIONS_API_KEY")
-    if not api_key:
+    if not _any_text_channel_ready():
         return md_text
     sys_p = (
         "你是做了十年科技商业报道的老编辑。现在把下面这篇草稿彻底改成真正像真人自己敲出来的文章，目标是真实第三方 AIGC 检测率压到 5% 以下。\n"
@@ -670,33 +695,49 @@ def humanize_article_md(md_text: str, topic: dict) -> str:
         "5. 保留鲜明立场（至少 3 处自然观点句，如「按我看」「账算到这里」「坦白说」「我更倾向」「最实在的做法」），骑墙词（一方面/另一方面/有待观察/别急着/你觉得）必须为 0。\n"
         "只输出重写后的完整 markdown 正文，不要任何解释。"
     )
-    for model in ("moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017", "openai/gpt-6.2-astra"):
-        payload = {
-            "model": model,
-            "temperature": 0.92,
-            "messages": [
-                {"role": "system", "content": sys_p},
-                {"role": "user", "content": f"主题：{topic.get('event', '')}\n\n待彻底重写的原稿：\n\n{md_text}"},
-            ],
-        }
-        req = urllib.request.Request(
-            "https://gen.pollinations.ai/v1/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "qingke-cloud/1.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=180) as r:
-                out = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
-                if len(out) > 1200 and "[[IMG1]]" in out and "[[COMIC]]" in out:
-                    print(f"[HUMANIZE] OK model={model} chars={len(out)}", flush=True)
-                    return out
-        except Exception as e:
-            print(f"[HUMANIZE WARN] {model}: {e}", flush=True)
+    user_p = f"主题：{topic.get('event', '')}\n\n待彻底重写的原稿：\n\n{md_text}"
+    def _usable(out: str) -> bool:
+        return len(out) > 1200 and "[[IMG1]]" in out and "[[COMIC]]" in out
+
+    # 1. 跨模型异构重写（Pollinations 专有模型优先，保留原设计）
+    if api_key:
+        for model in ("moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017", "openai/gpt-6.2-astra"):
+            payload = {
+                "model": model,
+                "temperature": 0.92,
+                "messages": [
+                    {"role": "system", "content": sys_p},
+                    {"role": "user", "content": user_p},
+                ],
+            }
+            req = urllib.request.Request(
+                "https://gen.pollinations.ai/v1/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "qingke-cloud/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    out = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+                    if _usable(out):
+                        print(f"[HUMANIZE] OK model={model} chars={len(out)}", flush=True)
+                        return out
+            except Exception as e:
+                print(f"[HUMANIZE WARN] {model}: {e}", flush=True)
+
+    # 2. 统一备用队列：Workers AI → 魔搭 → Pollinations 常规模型（长文用 8192 上限）
+    try:
+        out, via = call_backup_queue(sys_p, user_p, expect_json=False, temperature=0.92, max_tokens=8192)
+        if _usable(out):
+            print(f"[HUMANIZE] OK model=queue:{via} chars={len(out)}", flush=True)
+            return out
+        print(f"[HUMANIZE WARN] queue:{via} 输出未通过标记/长度校验 ({len(out)} chars)", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[HUMANIZE WARN] backup_queue: {e}", flush=True)
     return md_text
 
 

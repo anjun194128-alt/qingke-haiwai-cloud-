@@ -129,7 +129,19 @@ def _chat(api_key: str, model: str, system_prompt: str, user_prompt: str, temper
         return json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
 
 
-def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, user_prompt: str, temperature: float) -> tuple[str, str]:
+def _any_text_channel_ready() -> bool:
+    """任一文本通道凭证就位即允许进入去 AI 审校（不再只认 Pollinations Key）。"""
+    if _get_gemini_key():
+        return True
+    for name in ("CLOUDFLARE_API_TOKEN", "MODELSCOPE_API_KEY", "MODELSCOPE_SDK_TOKEN", "POLLINATIONS_API_KEY"):
+        if os.environ.get(name, "").strip():
+            return True
+    return False
+
+
+def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, user_prompt: str, temperature: float,
+                        max_tokens: int = 4096) -> tuple[str, str]:
+    """与 run_daily_5.call_llm 共用备用队列：Gemini → Workers AI → 魔搭 → Pollinations。"""
     last_err = ""
     # 1. 优先走 Google Gemini / Gemma 免费 API（零余额阻塞）
     gkey = _get_gemini_key()
@@ -143,19 +155,16 @@ def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, use
             except Exception as e:
                 last_err = f"gemini:{gm}: {e}"
                 time.sleep(1.0)
-    # 2. 兜底走 Pollinations OpenAI 兼容文本通道
-    if api_key:
-        for m in models:
-            if m.startswith(("gemini-", "gemma-")):
-                continue
-            try:
-                out = _chat(api_key, m, system_prompt, user_prompt, temperature=temperature)
-                if out and len(out) > 80 and "more than your balance" not in out and "enter.pollinations.ai/top-up" not in out:
-                    return out, m
-                last_err = f"{m}: balance/short"
-            except Exception as e:
-                last_err = f"{m}: {e}"
-                time.sleep(1.5)
+    # 2. 统一备用文本队列（延迟导入避免与 run_daily_5 循环引用）
+    try:
+        from run_daily_5 import call_backup_queue
+        out, via = call_backup_queue(system_prompt, user_prompt, expect_json=False,
+                                     temperature=temperature, max_tokens=max_tokens)
+        if out and len(out) > 60:
+            return out, f"queue:{via}"
+        last_err = f"queue:{via}: short output ({len(out)} chars)"
+    except Exception as e:
+        last_err = f"backup_queue: {e}"
     raise RuntimeError(f"wechat-writer stage failed: {last_err}")
 
 
@@ -175,7 +184,7 @@ def _markers_intact(original: str, candidate: str) -> bool:
 
 def build_viewpoint_outline(topic: dict, api_key: str, out_path: Path | None = None) -> str:
     """Step 03【构建文章观点】：动笔前独立形成 3 个核心判断、1 条站队结论与动态叙事切口。"""
-    if not api_key:
+    if not _any_text_channel_ready():
         return ""
     persona = _read_ww("persona.md")
     story = _read_ww("storytelling.md")
@@ -205,7 +214,7 @@ def build_viewpoint_outline(topic: dict, api_key: str, out_path: Path | None = N
 
 def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str, str]:
     """Step 07【公众号发布审校】：专门优化标题、开头与结尾，并校验 1800-2000 字与标记完整性。"""
-    if not api_key:
+    if not _any_text_channel_ready():
         return title, md_text, "skipped"
     headline_rule = _read_ww("headline.md")
     review_rule = _read_ww("review.md")
@@ -226,6 +235,7 @@ def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str
             sys_p,
             f"原标题：{title}\n\n待发布审校正文：\n{md_text}",
             temperature=0.55,
+            max_tokens=8192,
         )
         raw_clean = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", raw.strip()).strip()
         m_json = re.search(r"\{.*\}", raw_clean, re.S)
@@ -242,7 +252,7 @@ def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str
 
 def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None, title: str = "") -> tuple[str, str]:
     """执行 wechat-writer Step 05（去AI痕迹审校）→ Step 06（人工化润色与留白）→ Step 07（公众号发布审校）。"""
-    if not api_key:
+    if not _any_text_channel_ready():
         return md_text
 
     anti_ai = _read_ww("anti-ai.md")
@@ -306,6 +316,7 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
                 s6_sys,
                 f"【审校要点】\n{diag}\n\n【待润色本节】\n{sec}",
                 temperature=0.92,
+                max_tokens=8192,
             )
             ok = all(tag in cand for tag in re.findall(r"\[\[(?:IMG\d+|COMIC)\]\]", sec))
             if ok and len(cand) >= int(len(sec) * 0.65):
