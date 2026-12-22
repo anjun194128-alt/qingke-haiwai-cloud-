@@ -320,12 +320,13 @@ def extract_json(raw: str) -> dict:
         raw = re.sub(r"^```[a-zA-Z]*\n", "", raw)
         raw = re.sub(r"\n```$", "", raw).strip()
     try:
-        return json.loads(raw)
+        # strict=False 容许字符串内未转义的控制字符（模型常在长正文里直接塞换行）
+        return json.loads(raw, strict=False)
     except Exception:
         m = re.search(r"\{.*\}", raw, re.S)
         if not m:
             raise ValueError(f"无法解析 JSON: {raw[:300]}")
-        return json.loads(m.group(0))
+        return json.loads(m.group(0), strict=False)
 
 
 def select_topics(candidates: list[dict], history_titles: list[str], count: int, today_str: str) -> list[dict]:
