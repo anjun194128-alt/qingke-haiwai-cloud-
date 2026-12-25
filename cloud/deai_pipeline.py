@@ -69,7 +69,7 @@ def _chat_gemini(gemini_key: str, model: str, system_prompt: str, user_prompt: s
             headers={"Content-Type": "application/json", "User-Agent": "qingke-wechat-writer/2.0"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             obj = json.loads(r.read().decode("utf-8"))
             parts = obj["candidates"][0]["content"]["parts"]
             return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
@@ -133,7 +133,7 @@ def _any_text_channel_ready() -> bool:
     """任一文本通道凭证就位即允许进入去 AI 审校（不再只认 Pollinations Key）。"""
     if _get_gemini_key():
         return True
-    for name in ("CLOUDFLARE_API_TOKEN", "MODELSCOPE_API_KEY", "MODELSCOPE_SDK_TOKEN", "POLLINATIONS_API_KEY"):
+    for name in ("CLOUDFLARE_API_TOKEN", "MODELSCOPE_API_KEY", "MODELSCOPE_SDK_TOKEN", "ZHIPU_API_KEY", "POLLINATIONS_API_KEY"):
         if os.environ.get(name, "").strip():
             return True
     return False

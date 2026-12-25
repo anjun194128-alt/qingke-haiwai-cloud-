@@ -76,6 +76,16 @@ MODELSCOPE_TEXT_MODELS = [
     "Qwen/Qwen3.5-122B-A10B",
 ]
 
+# 智谱 AI BigModel 免费备用文本通道（2026-12-25 接入，额度不足/限流时接力）
+ZHIPU_API_BASE = "https://open.bigmodel.cn/api/paas/v4"
+ZHIPU_TEXT_MODELS = [
+    "glm-4.7-flash",
+    "glm-4.5-flash",
+    "glm-4-flash-250414",
+    "glm-4-flash",
+]
+_DEAD_MODELS: dict[str, float] = {}
+
 
 def load_env_key(name: str) -> str:
     val = os.environ.get(name, "").strip()
@@ -226,6 +236,9 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
     messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
     last_err = None
     for model in CF_TEXT_MODELS:
+        key_id = f"cf:{model}"
+        if _DEAD_MODELS.get(key_id, 0) > time.time():
+            continue
         payload = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
         req = urllib.request.Request(
             f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
@@ -238,10 +251,11 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=55) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
             if not obj.get("success"):
                 last_err = f"{model}: {str(obj.get('errors'))[:150]}"
+                _DEAD_MODELS[key_id] = time.time() + 300
                 print(f"[LLM WARN] workers-ai {last_err}", flush=True)
                 continue
             result = obj.get("result") or {}
@@ -258,10 +272,15 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
                 print(f"[LLM] OK model=workers-ai:{model} chars={len(content)}", flush=True)
                 return content
             last_err = f"{model}: empty response"
+        except urllib.error.HTTPError as e:
+            last_err = f"{model}: HTTP {e.code}"
+            _DEAD_MODELS[key_id] = time.time() + (1800 if e.code in (401, 403, 429) else 300)
+            print(f"[LLM WARN] workers-ai {last_err}", flush=True)
         except Exception as e:
             last_err = f"{model}: {e}"
+            _DEAD_MODELS[key_id] = time.time() + 180
             print(f"[LLM WARN] workers-ai {last_err}", flush=True)
-            time.sleep(1)
+            time.sleep(0.5)
     print(f"[LLM WARN] Workers AI 通道全部失败: {last_err}", flush=True)
     return None
 
@@ -269,7 +288,7 @@ def call_workers_ai(system_prompt: str, user_prompt: str, expect_json: bool = Fa
 def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = False,
                     temperature: float = 0.7, max_tokens: int = 4096) -> str | None:
     """魔搭 ModelScope API-Inference 免费备用文本通道（MODELSCOPE_API_KEY / MODELSCOPE_SDK_TOKEN）。
-    OpenAI 兼容接口，返回生成文本；全部失败返回 None，交给后续 Pollinations 兜底。"""
+    OpenAI 兼容接口，返回生成文本；全部失败返回 None，交给后续智谱/Pollinations 兜底。"""
     token = load_env_key("MODELSCOPE_API_KEY") or load_env_key("MODELSCOPE_SDK_TOKEN")
     if not token:
         print("[LLM] ModelScope 未配置（缺少 MODELSCOPE_API_KEY）", flush=True)
@@ -280,6 +299,9 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
     messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
     last_err = None
     for model in MODELSCOPE_TEXT_MODELS:
+        key_id = f"ms:{model}"
+        if _DEAD_MODELS.get(key_id, 0) > time.time():
+            continue
         payload = {
             "model": model,
             "messages": messages,
@@ -297,7 +319,7 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=55) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
             content = obj["choices"][0]["message"]["content"] or ""
             content = str(content).strip()
@@ -310,15 +332,87 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
             body = e.read().decode("utf-8", errors="ignore")[:180]
             last_err = f"{model}: HTTP {e.code} {body}"
             if e.code in (401, 403):
+                for mm in MODELSCOPE_TEXT_MODELS:
+                    _DEAD_MODELS[f"ms:{mm}"] = time.time() + 3600
                 print(f"[LLM WARN] ModelScope 令牌无效，停止重试: {last_err}", flush=True)
                 break
-            if e.code == 429:
+            if e.code in (400, 404):
+                _DEAD_MODELS[key_id] = time.time() + 3600
+            elif e.code == 429:
+                _DEAD_MODELS[key_id] = time.time() + 300
                 print(f"[LLM WARN] ModelScope 限额/魔粒不足，切换下一模型: {last_err}", flush=True)
         except Exception as e:
             last_err = f"{model}: {e}"
+            _DEAD_MODELS[key_id] = time.time() + 180
             print(f"[LLM WARN] modelscope {last_err}", flush=True)
-            time.sleep(1)
+            time.sleep(0.5)
     print(f"[LLM WARN] ModelScope 通道全部失败: {last_err}", flush=True)
+    return None
+
+
+def call_zhipu(system_prompt: str, user_prompt: str, expect_json: bool = False,
+               temperature: float = 0.7, max_tokens: int = 4096) -> str | None:
+    """智谱 AI BigModel 免费备用文本通道（ZHIPU_API_KEY），前面额度不足或限流时自动接力。"""
+    token = load_env_key("ZHIPU_API_KEY")
+    if not token:
+        return None
+    sys_p = system_prompt
+    if expect_json:
+        sys_p += "\n只输出一个合法 JSON 对象，不要任何解释或代码围栏。"
+    messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user_prompt}]
+    last_err = None
+    for model in ZHIPU_TEXT_MODELS:
+        key_id = f"zhipu:{model}"
+        if _DEAD_MODELS.get(key_id, 0) > time.time():
+            continue
+        payload: dict = {
+            "model": model,
+            "messages": messages,
+            "temperature": min(max(temperature, 0.05), 0.99),
+            "max_tokens": min(max_tokens, 4096),
+        }
+        if model in ("glm-4.7-flash", "glm-4.5-flash"):
+            payload["thinking"] = {"type": "disabled"}
+        req = urllib.request.Request(
+            f"{ZHIPU_API_BASE}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "User-Agent": "qingke-cloud/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                obj = json.loads(resp.read().decode("utf-8"))
+            content = obj["choices"][0]["message"]["content"] or ""
+            content = str(content).strip()
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content).strip()
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
+            if content and (not expect_json or _repair_json_candidate(content) is not None):
+                print(f"[LLM] OK model=zhipu:{model} chars={len(content)}", flush=True)
+                return content
+            last_err = f"{model}: empty/invalid json"
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:180]
+            last_err = f"{model}: HTTP {e.code} {body}"
+            if e.code in (401, 403):
+                for zm in ZHIPU_TEXT_MODELS:
+                    _DEAD_MODELS[f"zhipu:{zm}"] = time.time() + 3600
+                print(f"[LLM WARN] Zhipu 令牌无效，停止重试: {last_err}", flush=True)
+                break
+            if e.code in (400, 404):
+                _DEAD_MODELS[key_id] = time.time() + 3600
+            elif e.code == 429:
+                _DEAD_MODELS[key_id] = time.time() + 120
+                print(f"[LLM WARN] Zhipu 限流，切换下一模型: {last_err}", flush=True)
+        except Exception as e:
+            last_err = f"{model}: {e}"
+            _DEAD_MODELS[key_id] = time.time() + 120
+            print(f"[LLM WARN] zhipu {last_err}", flush=True)
+            time.sleep(0.5)
+    print(f"[LLM WARN] Zhipu 通道全部失败: {last_err}", flush=True)
     return None
 
 
@@ -370,7 +464,7 @@ def call_pollinations(system_prompt: str, user_prompt: str, expect_json: bool = 
 
 def call_backup_queue(system_prompt: str, user_prompt: str, expect_json: bool = False,
                       temperature: float = 0.7, max_tokens: int = 4096) -> tuple[str, str]:
-    """Gemini 之外的备用文本队列：Cloudflare Workers AI → 魔搭 ModelScope → Pollinations。
+    """Gemini 之外的备用文本队列：Cloudflare Workers AI → 魔搭 ModelScope → 智谱 BigModel → Pollinations。
     返回 (生成文本, 通道标签)；全部失败抛 RuntimeError。供 call_llm 与 deai_pipeline 共用。"""
     errors: list[str] = []
     cf_out = call_workers_ai(system_prompt, user_prompt, expect_json=expect_json,
@@ -384,6 +478,12 @@ def call_backup_queue(system_prompt: str, user_prompt: str, expect_json: bool = 
     if ms_out and (not expect_json or _repair_json_candidate(ms_out) is not None):
         return ms_out, "modelscope"
     errors.append("modelscope 未产出")
+
+    zp_out = call_zhipu(system_prompt, user_prompt, expect_json=expect_json,
+                        temperature=temperature, max_tokens=max_tokens)
+    if zp_out and (not expect_json or _repair_json_candidate(zp_out) is not None):
+        return zp_out, "zhipu"
+    errors.append("zhipu 未产出")
 
     try:
         return call_pollinations(system_prompt, user_prompt, expect_json=expect_json, temperature=temperature), "pollinations"

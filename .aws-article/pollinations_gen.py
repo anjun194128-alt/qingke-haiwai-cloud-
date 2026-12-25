@@ -174,17 +174,33 @@ def _cf_translate(prompt: str, empty_left: bool, token: str, account: str) -> st
         except (KeyError, IndexError, TypeError):
             txt = res.get("response") or ""
     except Exception:  # noqa: BLE001
-        # Workers AI 文本额度耗尽时降级到 Gemini 文本，避免提示词翻译连带生图失败
+        # Workers AI 文本额度耗尽时依次降级 Gemini → 智谱 glm-4-flash，避免提示词翻译连带生图失败
         gkey = os.environ.get("GEMINI_API_KEY", "").strip()
         if gkey:
-            gurl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + gkey
-            gobj = _cf_post(gurl, {
-                "contents": [{"role": "user", "parts": [{"text": rule + "\n\n" + prompt}]}],
-                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 600},
-            }, "", timeout=90)
-            cands = gobj.get("candidates") or []
-            parts = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
-            txt = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
+            try:
+                gurl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + gkey
+                gobj = _cf_post(gurl, {
+                    "contents": [{"role": "user", "parts": [{"text": rule + "\n\n" + prompt}]}],
+                    "generationConfig": {"temperature": 0.3, "maxOutputTokens": 600},
+                }, "", timeout=60)
+                cands = gobj.get("candidates") or []
+                parts = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
+                txt = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
+            except Exception:  # noqa: BLE001
+                txt = ""
+        if not txt.strip():
+            zkey = os.environ.get("ZHIPU_API_KEY", "").strip()
+            if zkey:
+                try:
+                    zobj = _cf_post(
+                        "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                        {"model": "glm-4-flash", "messages": msgs, "max_tokens": 600, "temperature": 0.3},
+                        zkey,
+                        timeout=60,
+                    )
+                    txt = zobj["choices"][0]["message"]["content"] or ""
+                except Exception:  # noqa: BLE001
+                    txt = ""
     txt = str(txt).strip().strip('"').replace("\n", " ")
     if len(txt) < 10 or re.search(r"[\u4e00-\u9fff]", txt):
         raise RuntimeError("英文提示词翻译失败: " + txt[:100])
@@ -409,6 +425,59 @@ def _fetch_modelscope_image(en: str, w: int, h: int, mode: str, line1: str, line
     raise RuntimeError("魔搭生图失败: " + " | ".join(errors[-4:]))
 
 
+ZHIPU_IMAGE_MODELS = ["cogview-3-flash"]
+
+
+def _zhipu_size(w: int, h: int) -> str:
+    ratio = w / max(h, 1)
+    if ratio >= 1.8:
+        return "1440x720"
+    if ratio >= 1.3:
+        return "1344x768"
+    if ratio <= 0.8:
+        return "768x1344"
+    return "1024x1024"
+
+
+def _fetch_zhipu_image(en: str, w: int, h: int, mode: str, line1: str, line2: str,
+                       timeout: int) -> tuple[bytes, str]:
+    """智谱 BigModel 免费文生图备用通道（cogview-3-flash），自动裁底边去水印并叠加封面文字。"""
+    zkey = os.environ.get("ZHIPU_API_KEY", "").strip()
+    if not zkey:
+        raise RuntimeError("缺少 ZHIPU_API_KEY")
+    size = _zhipu_size(w, h)
+    errors = []
+    for model in ZHIPU_IMAGE_MODELS:
+        try:
+            obj = _cf_post(
+                "https://open.bigmodel.cn/api/paas/v4/images/generations",
+                {"model": model, "prompt": en, "size": size},
+                zkey,
+                timeout=min(timeout, 90),
+            )
+            items = obj.get("data") or []
+            url = items[0].get("url") if items and isinstance(items[0], dict) else None
+            if not url:
+                errors.append(f"{model}:no url")
+                continue
+            raw = fetch_image(url, {}, 60)
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            iw, ih = im.size
+            im = im.crop((0, 0, iw, int(ih * 0.91))).resize((w, h), Image.LANCZOS)
+            if mode == "cover" and (line1 or line2):
+                im = _overlay_cover_text(im, line1, line2)
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            out = buf.getvalue()
+            if len(out) < 2048:
+                errors.append(f"{model}:too small")
+                continue
+            return out, "zhipu:" + model
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{model}:{type(e).__name__}:{str(e)[:80]}")
+    raise RuntimeError("智谱生图失败: " + " | ".join(errors[-4:]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Cloudflare Workers AI 主通道 + Pollinations 降级的云端 AI 生图（封面 / 四格漫画）")
     ap.add_argument("--mode", choices=["cover", "comic"], default="cover")
@@ -500,6 +569,28 @@ def main() -> int:
             return 0
         except Exception as e:  # noqa: BLE001
             errors.append(f"modelscope: {e}")
+
+    # 0.4 备用通道：智谱 BigModel 免费文生图（cogview-3-flash，前面额度耗尽时自动接力）
+    if os.environ.get("ZHIPU_API_KEY", "").strip():
+        try:
+            data, label = _fetch_zhipu_image(
+                en, width, height, args.mode,
+                args.overlay_line1, args.overlay_line2, args.timeout,
+            )
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            ext = out_path.suffix.lower()
+            if ext in (".jpg", ".jpeg"):
+                im.convert("RGB").save(out_path, format="JPEG", quality=95)
+            else:
+                im.save(out_path, format="PNG")
+            print(
+                f"OK {out_path} channel={label} size={im.width}x{im.height} seed={seed} bytes={out_path.stat().st_size} elapsed={time.time() - t0:.1f}s",
+                flush=True,
+            )
+            return 0
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"zhipu-image: {e}")
 
     # 0.5 备用通道：Gemini 原生生图（复用已有 GEMINI_API_KEY，Workers AI 额度耗尽时接力）
     if os.environ.get("GEMINI_API_KEY", "").strip():
