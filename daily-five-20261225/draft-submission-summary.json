@@ -1,0 +1,26 @@
+{
+  "account": 1,
+  "batch": "daily-five-20261225",
+  "items": [
+    {
+      "slug": "20261225-tesla-cybercab-private-delivery",
+      "action": "created",
+      "media_id": "50DwaD1_vhsRHCHRXUM40R0YHnmQengpsMZAE0en9KUy3vKxLpsYpK4WzZ9612a1",
+      "checks": {
+        "links_14": true,
+        "linktype_14": true,
+        "no_md_link": true,
+        "title_match": true,
+        "author_match": true,
+        "img_count_local": 6,
+        "img_count_remote": 6,
+        "img_count_ok": true,
+        "profile_x2": true,
+        "stmt_one": true,
+        "no_local_src": true,
+        "no_h1": true,
+        "published": false
+      }
+    }
+  ]
+}
