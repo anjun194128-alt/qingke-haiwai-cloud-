@@ -37,6 +37,7 @@ MP_PROFILE = (
 
 
 def inline(text: str) -> str:
+    # 先把成对的 [[Y]]...[[/Y]] 与 [[O]]...[[/O]]（容忍轻微空格或大小写）转成行内 span
     text = html.escape(text, quote=False)
     text = re.sub(
         r"\[([^\]]+)\]\((https?://[^\s)]+)\)",
@@ -47,19 +48,24 @@ def inline(text: str) -> str:
     )
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(
-        r"\[\[Y\]\](.*?)\[\[/Y\]\]",
+        r"\[\[\s*[Yy]\s*\]\](.*?)\[\[\s*/\s*[Yy]\s*\]\]",
         r'<span style="background:#ffea00;color:#111;padding:1px 3px;border-radius:2px;">\1</span>',
         text,
     )
-    return re.sub(
-        r"\[\[O\]\](.*?)\[\[/O\]\]",
+    text = re.sub(
+        r"\[\[\s*[Oo]\s*\]\](.*?)\[\[\s*/\s*[Oo]\s*\]\]",
         r'<span style="color:#ff5a1f;font-weight:700;">\1</span>',
         text,
     )
+    # 自动清理模型偶发输出的未闭合残余模板标记（如 [[O]] 缺闭标签或多余 [[/Y]]），避免炸掉整批组装
+    text = re.sub(r"\[\[\s*/?\s*(?:[OYoy]|IMG\d+|COMIC)\s*\]?\]?", "", text)
+    text = re.sub(r"\[\[([^\[\]]{1,40})\]\]", r"\1", text)
+    text = text.replace("[[", "").replace("]]", "")
+    return text
 
 
 def image_block(src: str, caption: str, evidence: bool = True) -> str:
-    attribute = ' data-body-image="1"' if evidence else ""
+    attribute = ' class="body-image" data-body-image="1"' if evidence else ' class="body-image"'
     return (
         f'<img{attribute} src="{html.escape(src, quote=True)}" '
         f'alt="{html.escape(caption, quote=True)}" style="{IMG_STYLE}">'
@@ -68,15 +74,19 @@ def image_block(src: str, caption: str, evidence: bool = True) -> str:
 
 
 def render_body(markdown: str, mapping: dict) -> str:
+    # 若 LLM 把 [[IMGn]] 或 [[COMIC]] 写在了段落中间，先拆成独立行
+    normalized_md = re.sub(r"\s*(\[\[(?:IMG\d+|COMIC)\]\])\s*", r"\n\1\n", markdown)
     result = []
-    for raw in markdown.splitlines():
+    for raw in normalized_md.splitlines():
         line = raw.strip()
         if not line or line.startswith("# ") or line.startswith('<p class="caption">'):
             continue
         match = re.fullmatch(r"\[\[(IMG\d+)\]\]", line) or re.fullmatch(r"!\[(IMG\d+)\]\(imgs/IMG\d+\.jpg\)", line)
         if match:
             key = match[1]
-            row = mapping.get(key, {})
+            row = mapping.get(key)
+            if not row:
+                continue  # 若某槽位无真实合格图，宁可不插空图也绝不塞假图
             caption = row.get("caption") or f"{key} 对应事件本体图"
             src = row.get("file") or row.get("path") or f"imgs/final/{key}.jpg"
             result.append(image_block(str(src).replace("\\", "/"), caption))

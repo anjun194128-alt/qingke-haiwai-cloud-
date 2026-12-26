@@ -880,47 +880,34 @@ def build_comic_with_captions(base_img: Path, out_img: Path, captions: list[str]
     canvas.save(out_img, format="JPEG", quality=92)
 
 
-def generate_cover(article_dir: Path, spec: dict) -> Path:
-    line1 = re.sub(r"[，。！？、：；,.!?;:\s]", "", spec["cover_hook_line1"])
-    line2 = re.sub(r"[，。！？、：；,.!?;:\s]", "", spec["cover_hook_line2"])
-    scene = spec.get("cover_subject_scene") or "发光的科技金属核心硬件与数据光束"
-    prompt = (
-        f"赛博朋克近黑暗调科技广告大片，左侧三分之二深色留白居中两行纯白实心端正直立超粗黑体立体字，"
-        f"第一行文字是 {line1} 第二行文字是 {line2}，"
-        f"笔画严格水平垂直绝不倾斜不用斜体不用书法体零标点，文字层位于最前景四周留12%安全边距不被任何物体遮挡，"
-        f"右侧三分之一主体是{scene}，带体积光、湿地面反光与两层景深，8K超清，无噪点无脏污无水印"
-    )
+def generate_cover(article_dir: Path, spec: dict, issue_idx: int = 1) -> Path:
+    """2026-12-25 终版高端标题封面海报（确定性 Noto Sans CJK 900，零错字零裁字，1536x654 → 900x383）。"""
+    import poster_cover
+
+    line1 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line1") or ""))[:15]
+    line2 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line2") or ""))[:15]
     raw_dir = article_dir / "imgs" / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
-    prompt_file = raw_dir / "cover-prompt.txt"
-    prompt_file.write_text(prompt, encoding="utf-8")
-    raw_cover = raw_dir / "cover-raw.png"
-
-    cmd = [
-        sys.executable,
-        str(AWS_DIR / "pollinations_gen.py"),
-        "--mode", "cover",
-        "--prompt-file", str(prompt_file),
-        "--out", str(raw_cover),
-        "--width", "1536",
-        "--height", "654",
-        "--overlay-line1", line1,
-        "--overlay-line2", line2,
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"封面生成失败: {res.stdout}\n{res.stderr}")
-
+    poster_im, info = poster_cover.render_poster_cover(
+        line1=line1,
+        line2=line2,
+        account=1,
+        issue_idx=issue_idx,
+        topic=str(spec.get("title") or ""),
+    )
+    raw_cover = raw_dir / "cover-poster-1536x654.png"
+    poster_im.save(raw_cover, format="PNG")
     # 严格零裁窗：等比缩放到 900x383（2.35:1）
-    im = Image.open(raw_cover).convert("RGB")
-    resized = im.resize((900, 383), Image.Resampling.LANCZOS)
+    resized = poster_im.resize((900, 383), Image.Resampling.LANCZOS)
     final_cover = article_dir / "imgs" / "cover.jpg"
     resized.save(final_cover, format="JPEG", quality=94)
     (article_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
     shutil.copy2(final_cover, article_dir / "imgs" / "final" / "cover.jpg")
     (article_dir / "cover-verify.md").write_text(
-        f"# 封面核验留痕\n- 通道：Cloudflare Workers AI 主通道（无字底图 + PIL 叠字）→ Pollinations 降级（1536x654 → 900x383 等比零裁窗）\n"
-        f"- 钩子第一行：`{line1}`\n- 钩子第二行：`{line2}`\n- 生成输出：`{res.stdout.strip()}`\n",
+        f"# 封面核验留痕\n- 通道：poster-system-20261225（确定性 Noto Sans CJK 900 海报封面，1536x654 → 900x383 零裁窗）\n"
+        f"- 钩子第一行：`{info['line1']}`\n- 钩子第二行：`{info['line2']}`\n"
+        f"- 字号：{info['font_size']} / 主题色：{info['accent']} / 栏目：{info['kicker']}\n"
+        f"- 防裁字与居中像素校验：`{info['pixel_check']}`\n",
         encoding="utf-8",
     )
     return final_cover
@@ -996,54 +983,35 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         )
         print(f"[WRITE RETRY] {slug} 第{attempt}轮需重写:\n{feedback[:450]}", flush=True)
 
-    # 采集 12 张配图（Wikimedia Commons 真实图优先，缺失则用云端示意图兜底并如实标注）
-    image_map = {}
-    imgs_spec = spec.get("images") or []
-    for idx in range(1, 13):
-        slot = f"IMG{idx}"
-        item = imgs_spec[idx - 1] if idx - 1 < len(imgs_spec) else {}
-        query = item.get("search_query") or f"{' '.join(topic.get('subject_terms', ['AI technology'])[:2])} {idx}"
-        caption = item.get("caption") or f"{topic.get('event', '')} 相关现场/资料图"
-        raw, src_url = search_wikimedia_image(query, used_hashes)
-        out_root = art_dir / "imgs" / f"{slot}.jpg"
-        out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
-        if raw:
-            im = Image.open(io.BytesIO(raw)).convert("RGB")
-            im.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-            im.save(out_root, format="JPEG", quality=90)
-            shutil.copy2(out_root, out_final)
-            image_map[slot] = {
-                "file": f"imgs/final/{slot}.jpg",
-                "caption": caption,
-                "source": "Wikimedia Commons",
-                "url": src_url,
-                "subject_entity": item.get("subject_entity", ""),
-                "scene_kind": item.get("scene_kind", "scene_photo"),
-            }
-        else:
-            # 云端 Pollinations 示意图兜底（如实标注示意图）
-            p_fallback = f"editorial tech documentary photo illustrating {query}, clean realistic photography, no text, no watermark"
-            subprocess.run(
-                [
-                    sys.executable, str(AWS_DIR / "pollinations_gen.py"),
-                    "--mode", "comic", "--prompt", p_fallback,
-                    "--out", str(out_root), "--width", "1024", "--height", "640",
-                ],
-                capture_output=True, text=True,
-            )
-            if out_root.exists():
-                shutil.copy2(out_root, out_final)
-            image_map[slot] = {
-                "file": f"imgs/final/{slot}.jpg",
-                "caption": f"{caption}（云端 AI 示意图，非事件现场实拍）",
-                "source": "Pollinations AI",
-                "url": "https://gen.pollinations.ai",
-                "subject_entity": item.get("subject_entity", ""),
-                "scene_kind": "none",
-            }
-    (art_dir / "image-map.json").write_text(json.dumps(image_map, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 校验文本是否通过 AI 率 + 直接观点 + 字数硬门禁；未通过直接跳过生图与入箱
+    rc_ai_f, out_ai_f = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
+    rc_vp_f, out_vp_f = check_viewpoint_single(art_dir / "article.md")
+    cjk_final = len(re.findall(r"[\u4e00-\u9fff]", spec["article_md"]))
+    if rc_ai_f != 0 or rc_vp_f != 0 or not (1780 <= cjk_final <= 2050):
+        print(f"[TEXT-BLOCK] {slug} 文本门禁未过，跳过配图与生图: ai={rc_ai_f} vp={rc_vp_f} cjk={cjk_final}", flush=True)
+        return art_dir, spec, {"pass": False, "reason": f"text_gate(ai={rc_ai_f},vp={rc_vp_f},cjk={cjk_final})"}
 
-    # 四格漫画（Pollinations 云端 AI 生图：优先 z-image-turbo 无气泡无文字 + PIL 黄底黑字）
+    # 采集 12 张严格经视觉模型审计的真实本体图（绝不用 AI 假场景图凑数！）
+    import real_images
+    image_map, real_cnt = real_images.collect_12_real_images(
+        art_dir=art_dir,
+        topic=topic,
+        spec=spec,
+        repo_root=REPO_ROOT,
+        used_hashes=used_hashes,
+        want=12,
+    )
+    if real_cnt < 10:
+        print(f"[IMG-BLOCK] {slug} 真实本体图仅 {real_cnt}/12 (<10)，严禁 AI 假图凑数，跳过本篇", flush=True)
+        return art_dir, spec, {"pass": False, "reason": f"real_images_too_few({real_cnt}/12)"}
+
+    # 清理正文中多余的 [[IMGn]]（仅保留已采集到真实本体图的槽位）
+    md_now = (art_dir / "article.md").read_text(encoding="utf-8")
+    for k in range(real_cnt + 1, 13):
+        md_now = re.sub(rf"^\s*\[\[IMG{k}\]\]\s*$", "", md_now, flags=re.M)
+    (art_dir / "article.md").write_text(md_now, encoding="utf-8")
+
+    # 四格漫画（云端 AI 生图底稿 + PIL 黄底黑字）
     comic_raw = art_dir / "imgs" / "raw" / "comic-base.png"
     comic_prompt = (
         (spec.get("comic_prompt") or "2x2 four-panel cute Q-version flat vector tech comic, office worker reacting to AI")
@@ -1061,9 +1029,40 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     build_comic_with_captions(comic_raw, art_dir / "imgs" / "px-01.jpg", spec.get("comic_captions") or [])
     shutil.copy2(art_dir / "imgs" / "px-01.jpg", art_dir / "imgs" / "final" / "px-01.jpg")
 
-    # 封面（Pollinations 云端 Z-Image-Turbo 1536x654 零裁窗）
-    generate_cover(art_dir, spec)
-    return art_dir, spec
+    # 2026-12-25 终版高端标题封面海报（零错字、零裁字、1536x654 → 900x383）
+    generate_cover(art_dir, spec, issue_idx=style_idx + 1)
+
+    # 单篇独立组装 HTML + 单篇独立全量门禁（绝不因其他篇失败整批连坐！）
+    import assemble as asm_mod
+    asm_mod.assemble_article(art_dir, offset=style_idx * 5)
+
+    g_errs = []
+    # 1) 版式零泄漏
+    import importlib.util
+    spec_lay = importlib.util.spec_from_file_location("chk_lay", str(AWS_DIR / "check_layout_account1.py"))
+    mod_lay = importlib.util.module_from_spec(spec_lay)
+    spec_lay.loader.exec_module(mod_lay)
+    blk_lay, _ = mod_lay.check_one(art_dir / "article.html")
+    if blk_lay:
+        g_errs.append(f"layout:{blk_lay}")
+    # 2) 配图查重 + 废图硬门禁
+    rc_dup, out_dup = run_gate(AWS_DIR / "check_image_dup_quality.py", art_dir)
+    if rc_dup != 0:
+        g_errs.append(f"dup_quality(rc={rc_dup}):{out_dup[-180:]}")
+    # 3) 账号隔离
+    rc_iso, out_iso = check_account_isolation_cloud(art_dir)
+    if rc_iso != 0:
+        g_errs.append(f"isolation:{out_iso}")
+    # 4) 真实图域名多样性（>=6 独立域名，同域<=2）
+    doms = {v.get("domain") for v in image_map.values() if v.get("domain")}
+    if len(doms) < 6:
+        g_errs.append(f"domains_too_few({len(doms)}<6)")
+
+    if g_errs:
+        print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)
+        return art_dir, spec, {"pass": False, "reason": "; ".join(g_errs)}
+    print(f"[ARTICLE-GATE PASS] {slug}: cjk={cjk_final} real_imgs={real_cnt} domains={len(doms)}", flush=True)
+    return art_dir, spec, {"pass": True, "cjk": cjk_final, "real_imgs": real_cnt, "domains": len(doms)}
 
 
 def main() -> int:
@@ -1081,69 +1080,69 @@ def main() -> int:
     hist_titles = [t.get("title", "") for t in hist.get("topics", [])]
 
     candidates = scan_boards(batch_dir / "records")
-    topics = select_topics(candidates, hist_titles, args.count, today_str)
-    print(f"[TOPICS] 选定 {len(topics)} 题", flush=True)
+    # 多选候选题（至少 count*2 或 3 题），单篇不过门禁时自动顺延下一题，过一篇入一篇！
+    want_cands = max(args.count * 2, 3)
+    topics = select_topics(candidates, hist_titles, want_cands, today_str)
+    print(f"[TOPICS] 选定候选 {len(topics)} 题（目标交付 {args.count} 篇）", flush=True)
 
     used_hashes: set[str] = set()
-    produced = []
+    passed_list = []
+    failed_list = []
     for idx, t in enumerate(topics):
-        art_dir, spec = process_one_article(batch_dir, t, today_str, used_hashes, style_idx=idx)
-        produced.append((art_dir, spec))
-
-    # 组装 HTML
-    subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "assemble.py"), str(batch_dir)], check=True)
-
-    # 跑全量硬门禁（任一 BLOCK 禁止上传草稿箱）
-    gate_report = []
-    for g in ("check_ai_rate.py", "check_layout_account1.py", "check_viewpoint.py"):
-        rc, out = run_gate(AWS_DIR / g, batch_dir)
-        gate_report.append((g, rc, out))
-        print(f"[GATE] {g} rc={rc}", flush=True)
-    rc_iso, out_iso = check_account_isolation_cloud(batch_dir)
-    gate_report.append(("check_account_isolation_cloud", rc_iso, out_iso))
-    print(f"[GATE] check_account_isolation_cloud rc={rc_iso} {out_iso}", flush=True)
-
-    all_gates_pass = all(rc == 0 for _, rc, _ in gate_report)
-
-    # 上传草稿箱（仅全门禁 PASS 才上传；published=false，绝不群发）
-    upload_status = "SKIPPED (dry-run)"
-    if not all_gates_pass:
-        upload_status = "BLOCKED (门禁未全过，拒绝带病入箱)"
-        print("[BLOCK] 存在门禁未通过项，本次拒绝上传草稿箱！", flush=True)
-    elif not args.dry_run:
-        res = subprocess.run([sys.executable, str(REPO_ROOT / "cloud" / "upload_drafts.py"), str(batch_dir)], capture_output=True, text=True)
-        print(res.stdout, flush=True)
-        if res.stderr:
-            print(res.stderr, flush=True)
-        upload_status = "OK" if res.returncode == 0 else f"ERR(rc={res.returncode})"
-
-    # 更新历史去重库
-    for art_dir, spec in produced:
+        if len(passed_list) >= args.count:
+            break
+        try:
+            art_dir, spec, status = process_one_article(batch_dir, t, today_str, used_hashes, style_idx=idx)
+        except Exception as e:
+            print(f"[ARTICLE-ERR] {t.get('slug')}: {e}", flush=True)
+            failed_list.append((str(t.get("slug")), str(e)))
+            continue
+        if not status.get("pass"):
+            failed_list.append((art_dir.name, status.get("reason", "blocked")))
+            continue
+        # 单篇全门禁 PASS → 立即单独上传草稿箱并回读核验（绝不整批连坐！）
+        if not args.dry_run:
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "cloud" / "upload_drafts.py"), str(batch_dir), art_dir.name],
+                capture_output=True, text=True,
+            )
+            print(res.stdout, flush=True)
+            if res.stderr:
+                print(res.stderr, flush=True)
+            if res.returncode != 0:
+                failed_list.append((art_dir.name, f"upload_err(rc={res.returncode})"))
+                continue
+        passed_list.append((art_dir, spec, status))
         hist.setdefault("topics", []).append({
             "date": today_str,
             "slug": art_dir.name,
             "title": spec["title"],
         })
+
     HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     HISTORY_PATH.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 写当日运行总结
+    upload_status = "SKIPPED (dry-run)" if args.dry_run else f"OK ({len(passed_list)}/{args.count} 篇单篇过门禁入箱)"
     summary_lines = [
         f"# 账号1「倾刻海外」云端运行总结（{today_str}）",
         "",
         f"- 批次目录：`daily-five-{today_str}`",
-        f"- 篇数：{len(produced)} 篇",
+        f"- 合格入箱：{len(passed_list)} 篇 / 淘汰：{len(failed_list)} 篇",
         f"- 草稿箱上传状态：{upload_status}（`published=false`，仅入草稿箱，不群发）",
         "",
-        "## 成稿清单",
+        "## 合格成稿清单",
     ]
-    for art_dir, spec in produced:
-        summary_lines.append(f"- `{art_dir.name}`：{spec['title']}（封面钩子：`{spec['cover_hook_line1']}` / `{spec['cover_hook_line2']}`）")
-    summary_lines += ["", "## 门禁汇总"]
-    for g, rc, _ in gate_report:
-        summary_lines.append(f"- `{g}`：exit={rc}")
+    for art_dir, spec, st in passed_list:
+        summary_lines.append(
+            f"- `{art_dir.name}`：{spec['title']}（真实图 {st['real_imgs']} 张 / {st['domains']} 域名 / 封面：`{spec['cover_hook_line1']}` / `{spec['cover_hook_line2']}`）"
+        )
+    if failed_list:
+        summary_lines += ["", "## 门禁拦截/淘汰清单"]
+        for sl, why in failed_list:
+            summary_lines.append(f"- `{sl}`：{why}")
     (batch_dir / f"daily-run-{today_str}.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
-    return 0
+    return 0 if len(passed_list) > 0 else 1
 
 
 if __name__ == "__main__":

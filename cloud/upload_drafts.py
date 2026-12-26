@@ -80,7 +80,7 @@ def readback_verify(meta: dict, local_html: str, rb: dict) -> dict:
     }
 
 
-def upload_batch(batch_dir: Path) -> list[dict]:
+def upload_batch(batch_dir: Path, only_slugs: set[str] | None = None) -> list[dict]:
     wp = load_wp()
     appid, secret = get_credentials(wp)
     token = wp.get_access_token(appid, secret)
@@ -123,6 +123,11 @@ def upload_batch(batch_dir: Path) -> list[dict]:
     for ypath in sorted(batch_dir.glob("*/article.yaml")):
         d = ypath.parent
         slug = d.name
+        if only_slugs is not None and slug not in only_slugs:
+            continue
+        if not (d / "article.html").exists():
+            print(f"[SKIP] {slug} 缺少 article.html，跳过上传")
+            continue
         meta = yaml.safe_load(ypath.read_text(encoding="utf-8"))
         local_html = (d / "article.html").read_text(encoding="utf-8")
         receipt_path = d / "draft-receipt.json"
@@ -216,6 +221,7 @@ def upload_batch(batch_dir: Path) -> list[dict]:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("用法: python cloud/upload_drafts.py <batch_dir>")
+        print("用法: python cloud/upload_drafts.py <batch_dir> [slug1 slug2 ...]")
         raise SystemExit(2)
-    upload_batch(Path(sys.argv[1]))
+    only = set(sys.argv[2:]) if len(sys.argv) > 2 else None
+    upload_batch(Path(sys.argv[1]), only_slugs=only)

@@ -27,10 +27,10 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
-      - name: 安装中文字体（用于四格漫画与中文渲染）
+      - name: 安装中文字体（用于终版海报封面与四格漫画）
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y fonts-noto-cjk
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-cjk-extra fonts-liberation
 
       - name: 配置 Python 3.11
         uses: actions/setup-python@v5
