@@ -1,0 +1,26 @@
+{
+  "account": 1,
+  "batch": "daily-five-20261226",
+  "items": [
+    {
+      "slug": "20261226-meta-smart-glasses-ban",
+      "action": "created",
+      "media_id": "50DwaD1_vhsRHCHRXUM40TLHLq44uqzrMMvikOfut0XSI8jJpbW9ZIVgwBmWI9t6",
+      "checks": {
+        "links_14": true,
+        "linktype_14": true,
+        "no_md_link": true,
+        "title_match": true,
+        "author_match": true,
+        "img_count_local": 4,
+        "img_count_remote": 4,
+        "img_count_ok": true,
+        "profile_x2": true,
+        "stmt_one": true,
+        "no_local_src": true,
+        "no_h1": true,
+        "published": false
+      }
+    }
+  ]
+}
