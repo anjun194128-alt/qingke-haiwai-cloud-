@@ -476,8 +476,8 @@ def collect_12_real_images(
     # 2. 并发拉取原文页图片 + 多角度必应全网真实图 + Wikimedia Commons 真照
     seed_imgs = extract_page_images(str(topic.get("source_url") or ""), event)
     web_imgs: list[dict] = []
-    jobs = [(q, lambda qq=q: bing_images_search(qq, n=16)) for q in queries[:7]]
-    jobs.append((f"wm:{anchor0}", lambda: wikimedia_search(" ".join(subject_terms[:2]), n=10)))
+    jobs = [(q, lambda qq=q: bing_images_search(qq, n=22)) for q in queries[:8]]
+    jobs.append((f"wm:{anchor0}", lambda: wikimedia_search(" ".join(subject_terms[:2]), n=12)))
     with ThreadPoolExecutor(8) as ex:
         futs = [(q, ex.submit(fn)) for q, fn in jobs]
         for _, fut in futs:

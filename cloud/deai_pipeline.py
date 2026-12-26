@@ -69,7 +69,7 @@ def _chat_gemini(gemini_key: str, model: str, system_prompt: str, user_prompt: s
             headers={"Content-Type": "application/json", "User-Agent": "qingke-wechat-writer/2.0"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=28) as r:
             obj = json.loads(r.read().decode("utf-8"))
             parts = obj["candidates"][0]["content"]["parts"]
             return "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
