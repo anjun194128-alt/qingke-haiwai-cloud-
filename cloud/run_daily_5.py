@@ -995,6 +995,119 @@ def _calibrate_length_a1(md: str, topic: dict) -> str:
     return _clean_ai_slop_a1(cur)
 
 
+def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
+    """确保 [[IMG1]]..[[IMG{real_cnt}]] 全部落进正文（防 LLM 漏写 IMG2..12 导致只插 1 张图），且不连排、不紧贴小标题。"""
+    for k in range(real_cnt + 1, 13):
+        md = re.sub(rf"^\s*\[\[IMG{k}\]\]\s*$", "", md, flags=re.M)
+    existing = {int(m) for m in re.findall(r"\[\[IMG(\d+)\]\]", md)}
+    missing = [k for k in range(1, real_cnt + 1) if k not in existing]
+    if not missing:
+        return md
+
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", md) if b.strip()]
+
+    def _is_plain(b: str) -> bool:
+        return not b.startswith("## ") and not re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", b)
+
+    while sum(1 for b in blocks if _is_plain(b)) < real_cnt + 2:
+        cand_i, best_len = -1, 0
+        for i, b in enumerate(blocks):
+            if _is_plain(b) and (b.count("。") + b.count("？") + b.count("！")) >= 2 and len(b) > best_len:
+                best_len = len(b)
+                cand_i = i
+        if cand_i < 0 or best_len < 60:
+            break
+        sents = [s for s in re.split(r"(?<=[。！？])", blocks[cand_i]) if s.strip()]
+        if len(sents) < 2:
+            break
+        mid = len(sents) // 2
+        blocks[cand_i:cand_i + 1] = ["".join(sents[:mid]).strip(), "".join(sents[mid:]).strip()]
+
+    comic_pos = next((i for i, b in enumerate(blocks) if b == "[[COMIC]]"), len(blocks))
+    elig = []
+    for i in range(comic_pos):
+        if not _is_plain(blocks[i]):
+            continue
+        nxt = blocks[i + 1] if i + 1 < len(blocks) else ""
+        if re.fullmatch(r"\[\[IMG\d+\]\]", nxt):
+            continue
+        elig.append(i)
+    if len(elig) < len(missing):
+        # 也允许在 [[COMIC]] 之后的普通段落前/后补齐剩余图位（如果前文段数仍偏少）
+        for i in range(comic_pos + 1, len(blocks)):
+            if _is_plain(blocks[i]) and i not in elig:
+                elig.append(i)
+    if not elig:
+        return "\n\n".join(blocks)
+
+    step = max(1, len(elig) // (len(missing) + 1))
+    pick_pos: list[int] = []
+    idx = 0
+    for _ in missing:
+        if idx >= len(elig):
+            break
+        pick_pos.append(elig[idx])
+        idx += step
+    if len(pick_pos) < len(missing):
+        for p in elig:
+            if len(pick_pos) >= len(missing):
+                break
+            if p not in pick_pos:
+                pick_pos.append(p)
+    pick_pos.sort()
+    insert_map = {pos: f"[[IMG{k}]]" for pos, k in zip(pick_pos, missing)}
+    out_blocks: list[str] = []
+    for i, b in enumerate(blocks):
+        out_blocks.append(b)
+        if i in insert_map:
+            out_blocks.append(insert_map[i])
+    return "\n\n".join(out_blocks)
+
+
+def _ensure_emphasis_counts_a1(md: str, min_y: int = 10, min_o: int = 12) -> str:
+    """对齐账号1总纲铁律（黄底 >=10 处 + 鲜橙 >=12 处，合计 >=22 处），按句分散补齐。"""
+    y_cnt = len(re.findall(r"\[\[Y\]\].*?\[\[/Y\]\]", md))
+    o_cnt = len(re.findall(r"\[\[O\]\].*?\[\[/O\]\]", md))
+    if y_cnt >= min_y and o_cnt >= min_o:
+        return md
+
+    lines = md.splitlines()
+    for tag, cur, need in (("O", o_cnt, min_o), ("Y", y_cnt, min_y)):
+        # 最多 3 轮（先每段补 1 处，再按需补 2 处，保证分散且一定达标）
+        for _pass in range(3):
+            if cur >= need:
+                break
+            for i, ln in enumerate(lines):
+                if cur >= need:
+                    break
+                s = ln.strip()
+                if not s or s.startswith("## ") or re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", s):
+                    continue
+                sents = [x for x in re.split(r"(?<=[。！？])", s) if x.strip()]
+                changed = False
+                for j, sent in enumerate(sents):
+                    if cur >= need:
+                        break
+                    if "[[" in sent or "]]" in sent:
+                        continue
+                    if 8 <= len(sent) <= 50:
+                        sents[j] = f"[[{tag}]]{sent}[[/{tag}]]"
+                        cur += 1
+                        changed = True
+                        break
+                    if len(sent) > 50 and "，" in sent:
+                        parts_c = sent.split("，")
+                        sub = next((p for p in parts_c if 10 <= len(p) <= 36), "")
+                        if sub:
+                            sents[j] = sent.replace(sub, f"[[{tag}]]{sub}[[/{tag}]]", 1)
+                            cur += 1
+                            changed = True
+                            break
+                if changed:
+                    lines[i] = "".join(sents)
+    return "\n".join(lines)
+
+
 def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str], style_idx: int = 0) -> tuple[Path, dict, dict]:
     slug = re.sub(r"[^a-z0-9\-]", "", topic["slug"].lower())
     if not slug.startswith(today_str):
@@ -1081,10 +1194,10 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         print(f"[IMG-BLOCK] {slug} 真实本体图仅 {real_cnt}/12 (<10)，严禁 AI 假图凑数，跳过本篇", flush=True)
         return art_dir, spec, {"pass": False, "reason": f"real_images_too_few({real_cnt}/12)"}
 
-    # 清理正文中多余的 [[IMGn]]（仅保留已采集到真实本体图的槽位）
+    # 清理/补齐正文中全部 [[IMG1]]..[[IMG{real_cnt}]] 槽位与黄/橙重点密度（杜绝只插 1 张图或重点不足）
     md_now = (art_dir / "article.md").read_text(encoding="utf-8")
-    for k in range(real_cnt + 1, 13):
-        md_now = re.sub(rf"^\s*\[\[IMG{k}\]\]\s*$", "", md_now, flags=re.M)
+    md_now = _ensure_all_img_slots_in_md(md_now, real_cnt)
+    md_now = _ensure_emphasis_counts_a1(md_now, min_y=10, min_o=12)
     (art_dir / "article.md").write_text(md_now, encoding="utf-8")
 
     # 四格漫画（云端 AI 生图底稿 + PIL 黄底黑字）
@@ -1129,7 +1242,15 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     rc_iso, out_iso = check_account_isolation_cloud(art_dir)
     if rc_iso != 0:
         g_errs.append(f"isolation:{out_iso}")
-    # 4) 真实图域名多样性（>=6 独立域名，同域<=2）
+    # 4) 真实图数量与域名多样性 + 重点句密度硬校验（必须全部真正渲染进 article.html！）
+    html_txt = (art_dir / "article.html").read_text(encoding="utf-8")
+    rendered_ev_imgs = html_txt.count('data-body-image="1"')
+    rendered_y = html_txt.count("background:#ffea00")
+    rendered_o = html_txt.count("color:#ff5a1f")
+    if rendered_ev_imgs < 10:
+        g_errs.append(f"rendered_body_imgs_too_few({rendered_ev_imgs}<10)")
+    if rendered_y < 10 or rendered_o < 12:
+        g_errs.append(f"emphasis_too_few(Y={rendered_y}/10,O={rendered_o}/12)")
     doms = {v.get("domain") for v in image_map.values() if v.get("domain")}
     if len(doms) < 6:
         g_errs.append(f"domains_too_few({len(doms)}<6)")
@@ -1137,8 +1258,8 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     if g_errs:
         print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)
         return art_dir, spec, {"pass": False, "reason": "; ".join(g_errs)}
-    print(f"[ARTICLE-GATE PASS] {slug}: cjk={cjk_final} real_imgs={real_cnt} domains={len(doms)}", flush=True)
-    return art_dir, spec, {"pass": True, "cjk": cjk_final, "real_imgs": real_cnt, "domains": len(doms)}
+    print(f"[ARTICLE-GATE PASS] {slug}: cjk={cjk_final} rendered_imgs={rendered_ev_imgs} domains={len(doms)} Y={rendered_y} O={rendered_o}", flush=True)
+    return art_dir, spec, {"pass": True, "cjk": cjk_final, "real_imgs": rendered_ev_imgs, "domains": len(doms)}
 
 
 def main() -> int:
