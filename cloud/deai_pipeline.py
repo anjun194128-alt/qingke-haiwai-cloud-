@@ -23,10 +23,10 @@ WW_DIR = REPO_ROOT / "wechat-writer"
 
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
     "gemini-flash-latest",
-    "gemma-4-31b-it",
 ]
+_DEAD_GEMINI: dict[str, float] = {}
 
 
 def _get_gemini_key() -> str:
@@ -143,18 +143,24 @@ def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, use
                         max_tokens: int = 4096) -> tuple[str, str]:
     """与 run_daily_5.call_llm 共用备用队列：Gemini → Workers AI → 魔搭 → Pollinations。"""
     last_err = ""
-    # 1. 优先走 Google Gemini / Gemma 免费 API（零余额阻塞）
+    # 1. 优先走 Google Gemini 免费 API（带冷却，429/503 不再反复卡死）
     gkey = _get_gemini_key()
     if gkey:
         g_list = [m for m in models if m.startswith(("gemini-", "gemma-"))] or GEMINI_MODELS
         for gm in g_list:
+            if _DEAD_GEMINI.get(gm, 0) > time.time():
+                continue
             try:
                 out = _chat_gemini(gkey, gm, system_prompt, user_prompt, temperature=temperature)
                 if out and len(out) > 60:
                     return out, f"gemini:{gm}"
             except Exception as e:
                 last_err = f"gemini:{gm}: {e}"
-                time.sleep(1.0)
+                if "429" in str(e):
+                    _DEAD_GEMINI[gm] = time.time() + 180
+                elif any(x in str(e) for x in ("503", "500", "timed out", "404")):
+                    _DEAD_GEMINI[gm] = time.time() + 300
+                time.sleep(0.3)
     # 2. 统一备用文本队列（延迟导入避免与 run_daily_5 循环引用）
     try:
         from run_daily_5 import call_backup_queue
