@@ -178,14 +178,22 @@ def _parse_json_obj(raw: str) -> dict:
     return json.loads(s, strict=False)
 
 
+_DEAD_VIS: dict[str, float] = {}
+
+
 def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
-    """强制真实视觉审图：Gemini Vision → 智谱 glm-4v-flash / glm-4.6v-flash，全失败抛异常，绝不盲放。"""
+    """强制真实视觉审图：Gemini Vision → 智谱 glm-4v-flash / glm-4.6v-flash（带冷却防重复撞429），全失败抛异常绝不盲放。"""
+    import time
     b64 = base64.b64encode(img_bytes).decode("ascii")
     errors = []
+    now = time.time()
 
     gkey = _load_key("GEMINI_API_KEY", repo_root)
     if gkey:
         for gm in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"):
+            kid = f"g:{gm}"
+            if _DEAD_VIS.get(kid, 0) > now:
+                continue
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent?key={gkey}"
             payload = {
                 "contents": [{"role": "user", "parts": [
@@ -197,18 +205,27 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                          headers={"Content-Type": "application/json"}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=35) as resp:
+                with urllib.request.urlopen(req, timeout=25) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 parts = (((obj.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
                 txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
                 if txt:
                     return _parse_json_obj(txt)
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    _DEAD_VIS[kid] = time.time() + 1800
+                elif e.code in (500, 502, 503, 504):
+                    _DEAD_VIS[kid] = time.time() + 90
+                errors.append(f"gemini:{gm}:HTTP{e.code}")
             except Exception as e:
                 errors.append(f"gemini:{gm}:{str(e)[:60]}")
 
     zkey = _load_key("ZHIPU_API_KEY", repo_root)
     if zkey:
         for zm in ("glm-4v-flash", "glm-4.6v-flash"):
+            kid = f"z:{zm}"
+            if _DEAD_VIS.get(kid, 0) > time.time():
+                continue
             payload = {
                 "model": zm,
                 "messages": [{
@@ -219,7 +236,7 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
                     ],
                 }],
                 "temperature": 0.15,
-                "max_tokens": 600,
+                "max_tokens": 550,
             }
             if zm == "glm-4.6v-flash":
                 payload["thinking"] = {"type": "disabled"}
@@ -230,11 +247,17 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=25) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 txt = (obj["choices"][0]["message"].get("content") or "").strip()
                 if txt:
                     return _parse_json_obj(txt)
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    _DEAD_VIS[kid] = time.time() + 90
+                elif e.code in (401, 403):
+                    _DEAD_VIS[kid] = time.time() + 3600
+                errors.append(f"zhipu:{zm}:HTTP{e.code}")
             except Exception as e:
                 errors.append(f"zhipu:{zm}:{str(e)[:60]}")
 
@@ -504,100 +527,145 @@ def collect_12_real_images(
     (art_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
     (art_dir / "imgs" / "raw").mkdir(parents=True, exist_ok=True)
 
-    for cand in candidates:
-        if len(picked) >= want:
-            break
-        if calls >= max_calls:
-            break
-        dom = cand["domain"]
-        if per_domain.get(dom, 0) >= 2:
-            continue
+    # 1) 12并发预下载 + 像素硬质检（6秒超时），彻底避免串行拉图卡死
+    def _fetch_clean(cand: dict) -> dict | None:
         try:
-            st, ctype, raw = _http_get(cand["url"], timeout=14, headers={"Referer": cand["page"]})
-            if st != 200 or not ctype.lower().startswith("image") or len(raw) < 12000:
-                continue
+            st, ctype, raw = _http_get(cand["url"], timeout=6, headers={"Referer": cand["page"]})
+            if st != 200 or not ctype.lower().startswith("image") or len(raw) < 12000 or len(raw) > 8_000_000:
+                return None
             im0 = Image.open(io.BytesIO(raw)).convert("RGB")
         except Exception:
-            continue
-
+            return None
         im = trim_white_borders(im0)
         if pixel_quality_issues(im):
-            continue
-
+            return None
         buf_chk = io.BytesIO()
         im.save(buf_chk, format="JPEG", quality=88)
-        h_md5 = hashlib.md5(buf_chk.getvalue()).hexdigest()
-        dh = dhash(im)
-        if h_md5 in used_hashes or any(hamming(dh, x) <= 6 for x in seen_dh):
-            continue
-
         vis_buf = io.BytesIO()
         vis_im = im.copy()
-        vis_im.thumbnail((800, 800))
-        vis_im.save(vis_buf, format="JPEG", quality=82)
-        calls += 1
+        vis_im.thumbnail((720, 720))
+        vis_im.save(vis_buf, format="JPEG", quality=80)
+        return {
+            "cand": cand,
+            "im": im,
+            "md5": hashlib.md5(buf_chk.getvalue()).hexdigest(),
+            "dh": dhash(im),
+            "vis_bytes": vis_buf.getvalue(),
+        }
+
+    pre_pool, pre_dom = [], {}
+    for c in candidates:
+        dc = c["domain"]
+        if pre_dom.get(dc, 0) >= 3:
+            continue
+        pre_dom[dc] = pre_dom.get(dc, 0) + 1
+        pre_pool.append(c)
+        if len(pre_pool) >= 72:
+            break
+    with ThreadPoolExecutor(12) as ex:
+        fetched = [x for x in ex.map(_fetch_clean, pre_pool) if x is not None]
+
+    clean_pool = []
+    pre_md5: set[str] = set()
+    pre_dh: list[int] = []
+    for it in fetched:
+        if it["md5"] in used_hashes or it["md5"] in pre_md5 or any(hamming(it["dh"], x) <= 6 for x in pre_dh):
+            continue
+        pre_md5.add(it["md5"])
+        pre_dh.append(it["dh"])
+        clean_pool.append(it)
+    print(f"[A1-IMG-PREFETCH] pool={len(pre_pool)} clean={len(clean_pool)} domains={len({x['cand']['domain'] for x in clean_pool})}", flush=True)
+
+    # 2) 分批 3 并发视觉审图
+    def _audit(item: dict) -> tuple[dict, dict | None]:
         try:
-            vj = vision_audit(vis_buf.getvalue(), vis_prompt, repo_root)
+            return item, vision_audit(item["vis_bytes"], vis_prompt, repo_root)
         except Exception as e:
-            print(f"[A1-VIS-WARN] 视觉审图失败，拒收 ({dom}): {str(e)[:80]}", flush=True)
-            continue
+            print(f"[A1-VIS-WARN] 视觉审图失败，拒收 ({item['cand']['domain']}): {str(e)[:80]}", flush=True)
+            return item, None
 
-        relevant = bool(vj.get("relevant", False))
-        try:
-            score = int(vj.get("score", 4 if relevant else 1))
-        except (TypeError, ValueError):
-            score = 4 if relevant else 1
-        is_junk = bool(vj.get("is_junk", False))
-        has_wm = bool(vj.get("watermark", False))
-        sk = str(vj.get("scene_kind") or "").strip().lower()
-        actual = str(vj.get("actual") or "").strip()
-        sub_ent = str(vj.get("subject_entity") or anchor0).strip()
-        caption = str(vj.get("caption") or "").strip().rstrip("。.")[:46]
-        is_en = bool(vj.get("is_english_text_heavy", False))
-        zh_tr = str(vj.get("zh_translation") or "").strip()
+    bi = 0
+    while bi < len(clean_pool) and calls < max_calls and len(picked) < want:
+        batch = []
+        while bi < len(clean_pool) and len(batch) < 6 and (calls + len(batch)) < max_calls:
+            it = clean_pool[bi]
+            bi += 1
+            if per_domain.get(it["cand"]["domain"], 0) >= 2:
+                continue
+            batch.append(it)
+        if not batch:
+            break
+        calls += len(batch)
+        with ThreadPoolExecutor(3) as ex:
+            results = list(ex.map(_audit, batch))
+        for item, vj in results:
+            if len(picked) >= want:
+                break
+            if vj is None:
+                continue
+            cand = item["cand"]
+            dom = cand["domain"]
+            if per_domain.get(dom, 0) >= 2:
+                continue
+            if item["md5"] in used_hashes or any(hamming(item["dh"], x) <= 6 for x in seen_dh):
+                continue
 
-        if is_junk or has_wm or (not relevant) or score < 4 or sk not in ALLOWED_SCENE_KINDS or len(actual) < 12:
-            continue
-        if any(bw in caption for bw in BAD_CAPTION_WORDS) or len(caption) < 10:
-            caption = actual[:40].rstrip("。.")
-        for bw in BAD_CAPTION_WORDS:
-            caption = caption.replace(bw, "")
+            relevant = bool(vj.get("relevant", False))
+            try:
+                score = int(vj.get("score", 4 if relevant else 1))
+            except (TypeError, ValueError):
+                score = 4 if relevant else 1
+            is_junk = bool(vj.get("is_junk", False))
+            has_wm = bool(vj.get("watermark", False))
+            sk = str(vj.get("scene_kind") or "").strip().lower()
+            actual = str(vj.get("actual") or "").strip()
+            sub_ent = str(vj.get("subject_entity") or anchor0).strip()
+            caption = str(vj.get("caption") or "").strip().rstrip("。.")[:46]
+            is_en = bool(vj.get("is_english_text_heavy", False))
+            zh_tr = str(vj.get("zh_translation") or "").strip()
 
-        slot_idx = len(picked) + 1
-        slot = f"IMG{slot_idx}"
-        out_raw = art_dir / "imgs" / "raw" / f"{slot}-raw.jpg"
-        out_root = art_dir / "imgs" / f"{slot}.jpg"
-        out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
+            if is_junk or has_wm or (not relevant) or score < 4 or sk not in ALLOWED_SCENE_KINDS or len(actual) < 12:
+                continue
+            if any(bw in caption for bw in BAD_CAPTION_WORDS) or len(caption) < 10:
+                caption = actual[:40].rstrip("。.")
+            for bw in BAD_CAPTION_WORDS:
+                caption = caption.replace(bw, "")
 
-        im_save = im.copy()
-        im_save.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-        im_save.save(out_raw, format="JPEG", quality=90)
-        if is_en and len(zh_tr) >= 10:
-            im_final = _append_zh_bilingual_strip(im_save, zh_tr)
-            actual = f"上半英文原件+下半逐句中文对照：{actual}"
-        else:
-            im_final = im_save
-        im_final.save(out_root, format="JPEG", quality=90)
-        shutil.copy2(out_root, out_final)
+            slot_idx = len(picked) + 1
+            slot = f"IMG{slot_idx}"
+            out_raw = art_dir / "imgs" / "raw" / f"{slot}-raw.jpg"
+            out_root = art_dir / "imgs" / f"{slot}.jpg"
+            out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
 
-        used_hashes.add(h_md5)
-        seen_dh.append(dh)
-        per_domain[dom] = per_domain.get(dom, 0) + 1
-        picked.append({
-            "slot": slot,
-            "file": f"imgs/final/{slot}.jpg",
-            "caption": f"{caption}（来源：{dom}）",
-            "source": dom,
-            "url": cand["url"],
-            "page": cand["page"],
-            "domain": dom,
-            "subject_entity": sub_ent,
-            "scene_kind": sk,
-            "actual": actual,
-            "real": True,
-            "watermark": "none",
-            "score": score,
-        })
+            im_save = item["im"].copy()
+            im_save.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            im_save.save(out_raw, format="JPEG", quality=90)
+            if is_en and len(zh_tr) >= 10:
+                im_final = _append_zh_bilingual_strip(im_save, zh_tr)
+                actual = f"上半英文原件+下半逐句中文对照：{actual}"
+            else:
+                im_final = im_save
+            im_final.save(out_root, format="JPEG", quality=90)
+            shutil.copy2(out_root, out_final)
+
+            used_hashes.add(item["md5"])
+            seen_dh.append(item["dh"])
+            per_domain[dom] = per_domain.get(dom, 0) + 1
+            picked.append({
+                "slot": slot,
+                "file": f"imgs/final/{slot}.jpg",
+                "caption": f"{caption}（来源：{dom}）",
+                "source": dom,
+                "url": cand["url"],
+                "page": cand["page"],
+                "domain": dom,
+                "subject_entity": sub_ent,
+                "scene_kind": sk,
+                "actual": actual,
+                "real": True,
+                "watermark": "none",
+                "score": score,
+            })
 
     print(f"[A1-IMG] calls={calls} real_picked={len(picked)}/{want} domains={len(per_domain)}", flush=True)
 

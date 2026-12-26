@@ -79,10 +79,10 @@ MODELSCOPE_TEXT_MODELS = [
 # 智谱 AI BigModel 免费备用文本通道（2026-12-25 接入，额度不足/限流时接力）
 ZHIPU_API_BASE = "https://open.bigmodel.cn/api/paas/v4"
 ZHIPU_TEXT_MODELS = [
-    "glm-4.7-flash",
-    "glm-4.5-flash",
     "glm-4-flash-250414",
     "glm-4-flash",
+    "glm-4.7-flash",
+    "glm-4.5-flash",
 ]
 _DEAD_MODELS: dict[str, float] = {}
 
@@ -319,7 +319,7 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=55) as resp:
+            with urllib.request.urlopen(req, timeout=35) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
             content = obj["choices"][0]["message"]["content"] or ""
             content = str(content).strip()
@@ -343,9 +343,9 @@ def call_modelscope(system_prompt: str, user_prompt: str, expect_json: bool = Fa
                 print(f"[LLM WARN] ModelScope 限额/魔粒不足，切换下一模型: {last_err}", flush=True)
         except Exception as e:
             last_err = f"{model}: {e}"
-            _DEAD_MODELS[key_id] = time.time() + 180
+            _DEAD_MODELS[key_id] = time.time() + 600
             print(f"[LLM WARN] modelscope {last_err}", flush=True)
-            time.sleep(0.5)
+            time.sleep(0.3)
     print(f"[LLM WARN] ModelScope 通道全部失败: {last_err}", flush=True)
     return None
 
@@ -384,7 +384,7 @@ def call_zhipu(system_prompt: str, user_prompt: str, expect_json: bool = False,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=35) as resp:
                 obj = json.loads(resp.read().decode("utf-8"))
             content = obj["choices"][0]["message"]["content"] or ""
             content = str(content).strip()
@@ -409,9 +409,9 @@ def call_zhipu(system_prompt: str, user_prompt: str, expect_json: bool = False,
                 print(f"[LLM WARN] Zhipu 限流，切换下一模型: {last_err}", flush=True)
         except Exception as e:
             last_err = f"{model}: {e}"
-            _DEAD_MODELS[key_id] = time.time() + 120
+            _DEAD_MODELS[key_id] = time.time() + 300
             print(f"[LLM WARN] zhipu {last_err}", flush=True)
-            time.sleep(0.5)
+            time.sleep(0.3)
     print(f"[LLM WARN] Zhipu 通道全部失败: {last_err}", flush=True)
     return None
 
@@ -494,10 +494,13 @@ def call_backup_queue(system_prompt: str, user_prompt: str, expect_json: bool = 
 
 def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, temperature: float = 0.7) -> str:
     last_err = None
-    # 1. 优先走 Google Gemini API（GEMINI_API_KEY）
+    # 1. 优先走 Google Gemini API（GEMINI_API_KEY），带冷却防反复撞 429
     gemini_key = load_env_key("GEMINI_API_KEY")
     if gemini_key:
-        for gm in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemma-4-31b-it"):
+        for gm in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemma-4-31b-it"):
+            gk = f"gem:{gm}"
+            if _DEAD_MODELS.get(gk, 0) > time.time():
+                continue
             try:
                 from deai_pipeline import _chat_gemini
                 out = _chat_gemini(gemini_key, gm, system_prompt, user_prompt, temperature=temperature, expect_json=expect_json)
@@ -510,8 +513,12 @@ def call_llm(system_prompt: str, user_prompt: str, expect_json: bool = False, te
                     return out.strip()
             except Exception as e:
                 last_err = f"gemini:{gm}: {e}"
+                if "429" in str(e):
+                    _DEAD_MODELS[gk] = time.time() + 120
+                elif any(code in str(e) for code in ("503", "500", "timed out")):
+                    _DEAD_MODELS[gk] = time.time() + 180
                 print(f"[LLM WARN] {last_err}", flush=True)
-                time.sleep(1.5)
+                time.sleep(0.5)
 
     # 2. 统一备用队列：Workers AI → 魔搭 → Pollinations
     try:
