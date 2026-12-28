@@ -125,28 +125,27 @@ def analyze_article(article_dir: Path) -> dict:
     score = 0.0
     findings: list[str] = []
 
-    # 1. 机械单句分段检测
-    one_sent_paras = 0
+    # 1. 短段阅读版式（2026-12-28 用户令：双号统一每段严格 <=35 字）：
+    # 不再惩罚单句短段，而是与账号2一致，严禁「连续 >=3 段 <=12 字硬切碎句」伪装人味
+    short_runs = 0
+    cur_run = 0
     for p in paras:
-        sents = split_sentences(p)
-        if len(sents) <= 1 and len(p) <= 45:
-            one_sent_paras += 1
-    one_sent_ratio = one_sent_paras / max(1, len(paras))
-    if one_sent_ratio > 0.35:
-        pen = min(22.0, (one_sent_ratio - 0.35) * 40.0)
+        if len(p) <= 12:
+            cur_run += 1
+        else:
+            if cur_run >= 3:
+                short_runs += 1
+            cur_run = 0
+    if cur_run >= 3:
+        short_runs += 1
+    if short_runs > 0:
+        pen = min(15.0, short_runs * 6.0)
         score += pen
-        findings.append(
-            f"机械单句分段占比 {one_sent_ratio:.0%}（{one_sent_paras}/{len(paras)} 段为单句短行，建议合并为自然段，压到 30% 以下）+{pen:.1f}%"
-        )
+        findings.append(f"连续>=3段<=12字硬切碎句 {short_runs} 处（伪人味）+{pen:.1f}%")
 
-    # 2. 平均段长过短检测（手写自然段通常 65-160 字，AI 提词器式分段常 <40 字）
+    # 2. 单段超长校验（手机端 1-2 行呼吸感，每段总字数 <=35 字）
     avg_para_len = sum(len(p) for p in paras) / max(1, len(paras))
-    if avg_para_len < 55:
-        pen = min(14.0, (55 - avg_para_len) * 0.45)
-        score += pen
-        findings.append(
-            f"平均段长仅 {avg_para_len:.1f} 字（手写自然段应 >=60 字，当前偏碎）+{pen:.1f}%"
-        )
+    one_sent_ratio = sum(1 for p in paras if len(split_sentences(p)) <= 1) / max(1, len(paras))
 
     # 3. 句长变化度（burstiness）
     all_sents = split_sentences(full_text)
@@ -224,19 +223,16 @@ def analyze_article(article_dir: Path) -> dict:
         score += pen
         findings.append(f"相邻段落同句首 {dup_starts} 处 +{pen:.1f}%")
 
-    # 7. 2026-12-19 新增：豆腐块段长均匀度检测（真实第三方检测器高敏信号）
+    # 7. 短段节奏起伏检测（适配 <=35 字短段：校验段长变异系数 para_cv >= 0.30，防整齐机器人短行）
     para_lens = [len(p) for p in paras]
     if len(para_lens) >= 8:
+        p_mean = statistics.mean(para_lens)
         p_std = statistics.pstdev(para_lens)
-        mid_block = sum(1 for l in para_lens if 65 <= l <= 125) / len(para_lens)
-        if p_std < 28.0:
-            pen = min(16.0, (28.0 - p_std) * 0.7)
+        p_cv = p_std / max(1.0, p_mean)
+        if p_cv < 0.30:
+            pen = min(10.0, (0.30 - p_cv) * 40.0)
             score += pen
-            findings.append(f"豆腐块整齐分段（段长标准差仅 {p_std:.1f} < 28，缺乏大长段与短段落差）+{pen:.1f}%")
-        if mid_block > 0.65:
-            pen = min(12.0, (mid_block - 0.65) * 35.0)
-            score += pen
-            findings.append(f"中等段（65-125字）扎堆占比 {mid_block:.0%} > 65%（典型AI三句一段）+{pen:.1f}%")
+            findings.append(f"短段长度过于整齐（para_cv={p_cv:.2f} < 0.30，缺少 5-9 字短断言与 24-34 字细节段交错）+{pen:.1f}%")
 
     # 8. 2026-12-19 新增：对称翻案/对比句式高频检测（不是A而是B / 不在A在B / 从A变成B / 而不是）
     pat_contrast = re.compile(

@@ -690,7 +690,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
     sys_p = (
         "你是资深海外科技与商业一线观察者，为公众号「倾刻海外」撰写真人手写原创深度干货文章。"
         "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」，严格遵守以下 7 条铁令：\n"
-        "1. 【手写原创与 AI 率严格 < 5%】必须用真人自然段写作，每段 2-4 句、70-150 字，长短句剧烈交错（有 10 字短断句，也有 45 字长推理句，句长变异系数 CV>=0.40；单句短段占比必须 <25%）。\n"
+        "1. 【手写原创 + 手机短段排版 + AI 率严格 < 5%】每段总字数（含标点与数字）严格不超过 35 字（手机端 1–2 行一段），主体多写 22–34 字扎实细节单句段，每隔 3–4 段自然穿插 1 句 5–9 字口语短判断（句长变异系数 CV>=0.40，绝不连续 3 段写 <=12 字碎句）。\n"
         "2. 【零 AI 腔黑名单】严禁出现任何以下词句：翻译成人话、先把三件事讲清楚、先说结论、值得注意的是、不可否认、毋庸置疑、显而易见、不难发现、由此可见、综上所述、总而言之、归根结底、换句话说、换言之、一言以蔽之、某种程度上、从某种意义上、长远来看、拭目以待、双刃剑、不容小觑、前所未有、里程碑、赋能、闭环、抓手、底层逻辑、降维打击、护城河、这就是为什么、这意味着、这说明、让我们、深刻改变、重塑、重构、生态、范式、倒逼、赛道、痛点、破局；严禁「第一，…第二，…第三，…」「不是A，不是B，而是C」否定三连和对称警句。\n"
         "3. 【明确观点、零和稀泥】每个小标题下都要有自己的独立判断，全文自然融入 >=4 处明确立场句（可使用「按我看」「账算到这里」「坦白说」「我更倾向」「问题就在」「最该盯的是」「最实在的做法」「别指望」「直接给结论」等自然手写口吻），且**骑墙词必须为 0**（严禁：一方面、另一方面、有待观察、别急着信、两边都有道理、你觉得、你选哪个、别急着、长期并存、大致就是）。\n"
         "4. 【硬干货密度】不能只复述发布会或新闻！必须拆出至少 2 项硬干货：技术/产品底层到底改了什么机制、背后的商业账/成本结构怎么算、具体有哪些适用边界和坑、或者普通团队/个人能直接照抄的 3 步实操动作清单。\n"
@@ -796,7 +796,7 @@ def humanize_article_md(md_text: str, topic: dict) -> str:
         "你是做了十年科技商业报道的老编辑。现在把下面这篇草稿彻底改成真正像真人自己敲出来的文章，目标是真实第三方 AIGC 检测率压到 5% 以下。\n"
         "硬性要求：\n"
         "1. 严禁删改任何已核实的事实、数字、日期、机构名、来源，也严禁编造新数据；保留全部 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## ` 小标题、`[[Y]]...[[/Y]]`（10-14处）和 `[[O]]...[[/O]]`（12-16处）。\n"
-        "2. 彻底打破「每段 80-100 字三句一段」的豆腐块节奏：把相关联的段落合并成 180-260 字的扎实长段（算账、拆逻辑、讲具体场景），同时穿插 2-3 个 25-45 字的直白短句段，让段落长短落差极大（标准差 > 35 字）。\n"
+        "2. 严守手机短段阅读体验：每段总字数（含标点与数字）严格 <=35 字，主体以 22–34 字扎实细节单句为主，每隔 3–4 段自然穿插 1 句 5–9 字短判断（拉大长短差，绝不连续 3 段写 <=12 字碎句）。\n"
         "3. 彻底清零所有对称翻案句：删光或改写所有「不是A而是B」「不在A在B」「而不只是」「不再是…而是…」「从…变成…」「其实是…不是…」，改成直来直去的日常中文大白话。\n"
         "4. 彻底清零 AI 专栏提词器段首：严禁「这两天」「别把这事当成」「真正被冲击」「举个具体例子」「再看国内」「底子也够厚」「合规是另一道坎」「换个角度看」「还有一层」「别被参数带偏」「对创业者来说」「先说最实际的」「普通用户这边」。直接切进主语和事情本身。\n"
         "5. 保留鲜明立场（至少 3 处自然观点句，如「按我看」「账算到这里」「坦白说」「我更倾向」「最实在的做法」），骑墙词（一方面/另一方面/有待观察/别急着/你觉得）必须为 0。\n"
@@ -957,7 +957,7 @@ def _calibrate_length_a1(md: str, topic: dict) -> str:
         if n < 1820:
             need = min(850, max(160, 1920 - n + 60))
             sys_p = (
-                "你是「倾刻海外」老编辑。请只新写需要补充的深度干货自然段（2-4 个扎实段落，每段 100-220 字，刻意穿插 3-7 字极短锚点句和 40-55 字细节长句拉大句长起伏），"
+                "你是「倾刻海外」老编辑。请只新写需要补充的深度干货短段（6-12 个独立短段，每段总字数严格 <=35 字，70% 为 24-34 字扎实细节单句，每隔 3 段穿插 1 句 5-8 字极短锚点句拉大句长起伏），"
                 "不要写标题、不要复述前文、不要写任何解释说明、不要用第一/第二/第三、不要用这意味着/护城河/赛道/痛点/赋能/闭环/一方面/另一方面/别急着。"
                 "自然使用「按我看」「账算到这里」「坦白说」等明确立场口吻，补齐国内落地成本账、真实风险边界与可照抄的实操动作。"
             )
@@ -1019,7 +1019,7 @@ def _boost_cv_a1(md: str, topic: dict) -> str:
         "请做最小幅度节奏手术，拉大长短句反差，同时严守：\n"
         "1. 保留所有 ## 小标题、所有 [[IMGn]] / [[COMIC]] / [[Y]] / [[O]] 标记原样不动；\n"
         "2. 挑 6-8 处合适位置，把冗长过渡句拆成 3-7 字的极短锚点句（例如「账算不平。」「差距就在这。」「别急着掏钱。」「时间不等人。」）；\n"
-        "3. 再把 5-6 处平淡短句合并扩写为 45-65 字的扎实长句（塞进原文已有的数字、动作和对比细节，用逗号自然衔接）；\n"
+        "3. 再把 5-6 处平淡中段扩写为 28-34 字（含标点数字总字数严格 <=35 字）的扎实单句细节段（塞进原文已有的数字、动作和对比细节，用逗号自然衔接、仅句尾用句号）；\n"
         "4. 全文纯汉字严格维持在 1840-1970 字，零禁用词、零骑墙词；\n"
         "5. 只输出改完后的完整 Markdown 正文，不要任何解释。"
     )
@@ -1031,6 +1031,178 @@ def _boost_cv_a1(md: str, topic: dict) -> str:
     except Exception as e:
         print(f"[A1-CV-BOOST-WARN] {e}", flush=True)
     return md
+
+
+def _vis_len_a1(s: str) -> int:
+    t = re.sub(r"\[\[\s*/?\s*[OYoy]\s*\]\]", "", (s or "").strip())
+    t = re.sub(r"\[([^\]]+)\]\(https?://[^\s)]+\)", r"\1", t)
+    return len(t)
+
+
+def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
+    """标记安全地将超长正文段拆分为每段可见总字数 <= max_chars(35) 的手机短段，绝不破坏 [[Y]]/[[O]] 闭合。"""
+    s = line.strip()
+    if not s or s.startswith("## ") or re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", s):
+        return [s] if s else []
+    if _vis_len_a1(s) <= max_chars:
+        return [s]
+
+    # 把文本拆成原子 token：标记 token (tag) 或 单个可见字符 (char)
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    for m in re.finditer(r"\[\[\s*/?\s*[OYoy]\s*\]\]|\[[^\]]+\]\(https?://[^\s)]+\)", s):
+        for ch in s[pos:m.start()]:
+            tokens.append(("ch", ch))
+        tok = m.group(0)
+        if tok.startswith("[["):
+            tokens.append(("tag", tok))
+        else:
+            # markdown 链接整体保留为一个原子（计可见文本字数）
+            tokens.append(("link", tok))
+        pos = m.end()
+    for ch in s[pos:]:
+        tokens.append(("ch", ch))
+
+    def _tok_vis(kind: str, val: str) -> int:
+        if kind == "tag":
+            return 0
+        if kind == "link":
+            m_l = re.match(r"\[([^\]]+)\]", val)
+            return len(m_l.group(1)) if m_l else len(val)
+        return 1
+
+    # 切块，每次优先在句末（。！？）切，其次在分句（，；：、），最后硬切，同时自动闭合/重开 [[Y]]/[[O]]
+    chunks: list[str] = []
+    idx = 0
+    open_tag: str | None = None
+    n_tok = len(tokens)
+    while idx < n_tok:
+        # 跳过段首空白
+        while idx < n_tok and tokens[idx][0] == "ch" and tokens[idx][1].isspace():
+            idx += 1
+        if idx >= n_tok:
+            break
+        # 若剩余全部可见长度 <= max_chars，直接收尾
+        rem_vis = sum(_tok_vis(k, v) for k, v in tokens[idx:])
+        if rem_vis <= max_chars:
+            part = (f"[[{open_tag}]]" if open_tag else "") + "".join(v for _, v in tokens[idx:])
+            # 更新 open_tag 以防尾巴有闭合
+            for k, v in tokens[idx:]:
+                if k == "tag":
+                    m_t = re.fullmatch(r"\[\[\s*(/?)\s*([OYoy])\s*\]\]", v)
+                    if m_t:
+                        open_tag = None if m_t.group(1) == "/" else m_t.group(2).upper()
+            if open_tag:
+                part += f"[[/{open_tag}]]"
+                open_tag = None
+            chunks.append(part.strip())
+            break
+
+        # 扫描到 max_chars-1（留 1 位给必要时补的句号），寻找最佳自然断点
+        vis = 0
+        best_sent = -1
+        best_clause = -1
+        best_hard = idx + 1
+        j = idx
+        while j < n_tok:
+            k, v = tokens[j]
+            dv = _tok_vis(k, v)
+            if vis + dv > max_chars:
+                break
+            vis += dv
+            if k == "ch":
+                if v in "。！？!?" and vis >= 8:
+                    best_sent = j + 1
+                elif v in "，；：,;、" and vis >= 14 and vis <= max_chars - 1:
+                    best_clause = j + 1
+            if vis <= max_chars - 1:
+                best_hard = j + 1
+            j += 1
+
+        if best_sent > idx:
+            cut = best_sent
+            need_period = False
+        elif best_clause > idx:
+            cut = best_clause
+            need_period = True
+        else:
+            cut = max(idx + 1, best_hard)
+            # 不把英文单词/数字拦腰切断
+            while (
+                cut > idx + 12 and cut < n_tok
+                and tokens[cut - 1][0] == "ch" and tokens[cut][0] == "ch"
+                and tokens[cut - 1][1].isascii() and tokens[cut - 1][1].isalnum()
+                and tokens[cut][1].isascii() and tokens[cut][1].isalnum()
+            ):
+                cut -= 1
+            need_period = True
+
+        seg_toks = tokens[idx:cut]
+        prefix = f"[[{open_tag}]]" if open_tag else ""
+        for k, v in seg_toks:
+            if k == "tag":
+                m_t = re.fullmatch(r"\[\[\s*(/?)\s*([OYoy])\s*\]\]", v)
+                if m_t:
+                    open_tag = None if m_t.group(1) == "/" else m_t.group(2).upper()
+        body_seg = "".join(v for _, v in seg_toks).strip()
+        if need_period:
+            # 去掉末尾逗号/顿号后补句号（若末尾刚好是闭合标签，把句号补在闭合前或外侧）
+            body_seg = re.sub(r"[，、；,;]+(\[\[/[OYoy]\]\])?$", lambda mm: mm.group(1) or "", body_seg)
+        suffix = f"[[/{open_tag}]]" if open_tag else ""
+        piece = (prefix + body_seg + suffix).strip()
+        # 清理空标记对
+        piece = re.sub(r"\[\[([OY])\]\]\[\[/\1\]\]", "", piece)
+        if need_period and piece and not re.search(r"[。！？!?](\[\[/[OY]\]\])?$", piece) and _vis_len_a1(piece) < max_chars:
+            piece += "。"
+        if _vis_len_a1(piece) > 0:
+            chunks.append(piece)
+        idx = cut
+
+    # 合并尾段极短碎片（<=6字且合并后 <=max_chars）
+    merged: list[str] = []
+    for ch in chunks:
+        if merged and _vis_len_a1(ch) <= 6 and _vis_len_a1(merged[-1] + ch) <= max_chars:
+            merged[-1] = merged[-1] + ch
+        else:
+            merged.append(ch)
+    return merged
+
+
+def _normalize_paragraphs_35_a1(md: str, max_chars: int = 35) -> str:
+    """2026-12-28 手机短段排版铁律：每段可见总字数严格 <=35 字，并消除连续 >=3 段 <=12 字碎句。"""
+    md = re.sub(r"\s*(\[\[(?:IMG\d+|COMIC)\]\])\s*", r"\n\n\1\n\n", md)
+    md = md.replace("——", "，").replace("—", "，")
+    lines: list[str] = []
+    for raw in md.splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith("## ") or re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", s):
+            lines.append(s)
+        else:
+            lines.extend(_split_one_para_35_a1(s, max_chars=max_chars))
+
+    # 消除连续 >=3 段 <=12 字硬切碎句（合并后两段，绝不超 35 字）
+    fixed: list[str] = []
+    i = 0
+    while i < len(lines):
+        if (
+            i + 2 < len(lines)
+            and not any(lines[k].startswith("## ") or re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", lines[k]) for k in (i, i + 1, i + 2))
+            and all(_vis_len_a1(lines[k]) <= 12 for k in (i, i + 1, i + 2))
+        ):
+            fixed.append(lines[i])
+            comb = re.sub(r"[。！？!?]+$", "", lines[i + 1]) + "，" + lines[i + 2]
+            if _vis_len_a1(comb) <= max_chars:
+                fixed.append(comb)
+            else:
+                fixed.append(lines[i + 1])
+                fixed.append(lines[i + 2])
+            i += 3
+        else:
+            fixed.append(lines[i])
+            i += 1
+    return "\n\n".join(fixed)
 
 
 def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
@@ -1170,7 +1342,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             log_path=art_dir / f"humanizer-log-r{attempt}.md",
             title=spec["title"],
         )
-        new_md = _calibrate_length_a1(_clean_ai_slop_a1(new_md), topic)
+        new_md = _normalize_paragraphs_35_a1(_calibrate_length_a1(_clean_ai_slop_a1(new_md), topic), 35)
         spec["title"] = new_title
         spec["article_md"] = new_md
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
@@ -1199,8 +1371,8 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         rc_vp, out_vp = check_viewpoint_single(art_dir / "article.md")
         cjk_len = len(re.findall(r"[\u4e00-\u9fff]", spec["article_md"]))
         # 若观点已过但卡在句长 CV 均匀或边缘字数，立刻做一次 WorkBuddy 定向拉差 + 字数回拉，不白扔好稿！
-        if rc_vp == 0 and (rc_ai != 0 and ("CV=" in out_ai or "句长" in out_ai)):
-            boosted = _boost_cv_a1(spec["article_md"], topic)
+        if rc_vp == 0 and (rc_ai != 0 and ("CV=" in out_ai or "句长" in out_ai or "短段" in out_ai)):
+            boosted = _normalize_paragraphs_35_a1(_boost_cv_a1(spec["article_md"], topic), 35)
             (art_dir / "article.md").write_text(boosted.strip() + "\n", encoding="utf-8")
             rc_ai2, out_ai2 = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
             rc_vp2, out_vp2 = check_viewpoint_single(art_dir / "article.md")
@@ -1212,7 +1384,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             else:
                 (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         if rc_ai == 0 and rc_vp == 0 and not (1800 <= cjk_len <= 2000):
-            cal2 = _calibrate_length_a1(spec["article_md"], topic)
+            cal2 = _normalize_paragraphs_35_a1(_calibrate_length_a1(spec["article_md"], topic), 35)
             (art_dir / "article.md").write_text(cal2.strip() + "\n", encoding="utf-8")
             rc_ai3, _ = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
             rc_vp3, _ = check_viewpoint_single(art_dir / "article.md")
@@ -1256,10 +1428,11 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         print(f"[IMG-BLOCK] {slug} 真实本体图仅 {real_cnt}/12 (<10)，严禁 AI 假图凑数，跳过本篇", flush=True)
         return art_dir, spec, {"pass": False, "reason": f"real_images_too_few({real_cnt}/12)"}
 
-    # 清理/补齐正文中全部 [[IMG1]]..[[IMG{real_cnt}]] 槽位与黄/橙重点密度（杜绝只插 1 张图或重点不足）
+    # 清理/补齐正文中全部 [[IMG1]]..[[IMG{real_cnt}]] 槽位与黄/橙重点密度，并最终强制压回每段 <=35 字
     md_now = (art_dir / "article.md").read_text(encoding="utf-8")
     md_now = _ensure_all_img_slots_in_md(md_now, real_cnt)
     md_now = _ensure_emphasis_counts_a1(md_now, min_y=10, min_o=12)
+    md_now = _normalize_paragraphs_35_a1(md_now, 35)
     (art_dir / "article.md").write_text(md_now, encoding="utf-8")
 
     # 四格漫画（云端 AI 生图底稿 + PIL 黄底黑字）
@@ -1316,6 +1489,15 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     doms = {v.get("domain") for v in image_map.values() if v.get("domain")}
     if len(doms) < 6:
         g_errs.append(f"domains_too_few({len(doms)}<6)")
+    # 5) 手机短段硬门禁：正文每一段总字数严格 <= 35 字
+    import html as _html_lib
+    over35 = []
+    for _m in re.finditer(r'<p style="margin:20px 0;[^"]*">(.*?)</p>', html_txt, re.S):
+        _t = _html_lib.unescape(re.sub(r"<[^>]+>", "", _m.group(1))).strip()
+        if len(_t) > 35 and not re.search(r"https?://\S{20,}", _t):
+            over35.append(len(_t))
+    if over35:
+        g_errs.append(f"para_over_35({len(over35)}段,max={max(over35)})")
 
     if g_errs:
         print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)
