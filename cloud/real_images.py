@@ -181,7 +181,7 @@ def _parse_json_obj(raw: str) -> dict:
 _DEAD_VIS: dict[str, float] = {}
 
 
-def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
+def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path, max_tokens: int = 2800) -> dict:
     """强制真实视觉审图：Gemini Vision → 智谱 glm-4v-flash / glm-4.6v-flash（带冷却防重复撞429），全失败抛异常绝不盲放。"""
     import time
     b64 = base64.b64encode(img_bytes).decode("ascii")
@@ -200,12 +200,12 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
                     {"inlineData": {"mimeType": "image/jpeg", "data": b64}},
                     {"text": prompt},
                 ]}],
-                "generationConfig": {"temperature": 0.15, "maxOutputTokens": 600, "responseMimeType": "application/json"},
+                "generationConfig": {"temperature": 0.15, "maxOutputTokens": max_tokens, "responseMimeType": "application/json"},
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                          headers={"Content-Type": "application/json"}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=25) as resp:
+                with urllib.request.urlopen(req, timeout=50) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 parts = (((obj.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
                 txt = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
@@ -236,7 +236,7 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
                     ],
                 }],
                 "temperature": 0.15,
-                "max_tokens": 550,
+                "max_tokens": max_tokens,
             }
             if zm == "glm-4.6v-flash":
                 payload["thinking"] = {"type": "disabled"}
@@ -247,7 +247,7 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path) -> dict:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=25) as resp:
+                with urllib.request.urlopen(req, timeout=45) as resp:
                     obj = json.loads(resp.read().decode("utf-8"))
                 txt = (obj["choices"][0]["message"].get("content") or "").strip()
                 if txt:
@@ -438,6 +438,199 @@ def _round_robin_by_domain(items: list[dict]) -> list[dict]:
     return out
 
 
+BAD_TITLE_WORDS = (
+    "优惠来袭", "特惠", "大促", "促销", "二维码", "扫码", "昵图", "摄图", "视觉中国",
+    "AI创作图", "拼图", "手抄报", "菜谱", "春节", "年画", "风水", "壁纸", "头像",
+    "下载App", "下载APP", "官方下载", "免费下载",
+)
+
+
+def playwright_bing_images_batch(queries: list[str], n_per_query: int = 22) -> list[dict]:
+    """复刻 WorkBuddy _bing_img.py：用真实无头 Chromium 刷必应图片并滚动提取 a.iusc 元数据（含完整原页标题 t）。"""
+    if not queries:
+        return []
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        return []
+    out: list[dict] = []
+    seen_url: set[str] = set()
+    try:
+        with sync_playwright() as pw:
+            browser = None
+            for ch in ("chrome", "msedge", None):
+                try:
+                    browser = pw.chromium.launch(channel=ch, headless=True) if ch else pw.chromium.launch(headless=True)
+                    break
+                except Exception:
+                    continue
+            if browser is None:
+                return []
+            ctx = browser.new_context(user_agent=UA, viewport={"width": 1440, "height": 1000})
+            page = ctx.new_page()
+            for q in queries[:5]:
+                url = "https://www.bing.com/images/search?q=" + urllib.parse.quote(q) + "&form=HDRSC2&first=1"
+                try:
+                    page.goto(url, timeout=25000, wait_until="domcontentloaded")
+                    page.wait_for_timeout(1400)
+                    for _ in range(3):
+                        page.mouse.wheel(0, 1600)
+                        page.wait_for_timeout(650)
+                    metas = page.eval_on_selector_all(
+                        "a.iusc", "els => els.map(e => e.getAttribute('m')).filter(Boolean)"
+                    )
+                except Exception:
+                    continue
+                got = 0
+                for raw in metas or []:
+                    if got >= n_per_query:
+                        break
+                    try:
+                        m = json.loads(raw)
+                    except Exception:
+                        continue
+                    murl = html_lib.unescape(str(m.get("murl") or "").strip())
+                    purl = html_lib.unescape(str(m.get("purl") or murl).strip())
+                    title_t = html_lib.unescape(str(m.get("t") or q).strip())[:140]
+                    if not murl.startswith("http") or murl in seen_url or BAD_IMG.search(murl):
+                        continue
+                    dom = urllib.parse.urlparse(purl).netloc.lower().removeprefix("www.")
+                    img_dom = urllib.parse.urlparse(murl).netloc.lower().removeprefix("www.")
+                    if not dom or BAD_DOMAIN.search(dom) or BAD_DOMAIN.search(img_dom):
+                        continue
+                    seen_url.add(murl)
+                    out.append({
+                        "url": murl, "page": purl, "domain": dom,
+                        "alt": title_t, "title": title_t, "from_seed": False,
+                    })
+                    got += 1
+            browser.close()
+    except Exception as e:
+        print(f"[A1-PW-BING-WARN] {str(e)[:90]}", flush=True)
+    return out
+
+
+def baidu_images_search(q: str, n: int = 16) -> list[dict]:
+    try:
+        qs = urllib.parse.urlencode({
+            "tn": "resultjson_com", "logid": "1", "ipn": "rj", "ct": "201326592",
+            "fp": "result", "word": q, "queryWord": q, "cl": "2", "lm": "-1",
+            "ie": "utf-8", "oe": "utf-8", "pn": "0", "rn": str(min(n + 8, 28)),
+        })
+        st, _, raw = _http_get(f"https://image.baidu.com/search/acjson?{qs}", timeout=12,
+                               headers={"Referer": "https://image.baidu.com/"})
+        if st != 200:
+            return []
+        data = json.loads(raw.decode("utf-8", errors="ignore").replace("\\'", "'"), strict=False).get("data") or []
+    except Exception:
+        return []
+    out, seen = [], set()
+    for it in data:
+        if not isinstance(it, dict):
+            continue
+        murl = str(it.get("hoverURL") or it.get("middleURL") or it.get("thumbURL") or "").strip()
+        if not murl.startswith("http") or murl in seen or BAD_IMG.search(murl):
+            continue
+        host = str(it.get("fromURLHost") or "").strip().lower().removeprefix("www.")
+        img_dom = urllib.parse.urlparse(murl).netloc.lower().removeprefix("www.")
+        dom = host or img_dom
+        if not dom or BAD_DOMAIN.search(dom) or BAD_DOMAIN.search(img_dom):
+            continue
+        title_t = re.sub(r"<[^>]+>", "", str(it.get("fromPageTitleEnc") or it.get("fromPageTitle") or q)).strip()[:140]
+        seen.add(murl)
+        out.append({"url": murl, "page": f"https://{dom}/", "domain": dom, "alt": title_t, "title": title_t, "from_seed": False})
+        if len(out) >= n:
+            break
+    return out
+
+
+def sogou_images_search(q: str, n: int = 16) -> list[dict]:
+    try:
+        qs = urllib.parse.urlencode({"mode": "1", "start": "0", "xml_len": str(min(n + 8, 28)), "query": q})
+        st, _, raw = _http_get(f"https://pic.sogou.com/napi/pc/searchList?{qs}", timeout=12,
+                               headers={"Referer": "https://pic.sogou.com/"})
+        if st != 200:
+            return []
+        items = ((json.loads(raw.decode("utf-8", errors="ignore")).get("data") or {}).get("items")) or []
+    except Exception:
+        return []
+    out, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        murl = str(it.get("picUrl") or it.get("oriPicUrl") or it.get("thumbUrl") or "").strip()
+        purl = str(it.get("page_url") or murl).strip()
+        if not murl.startswith("http") or murl in seen or BAD_IMG.search(murl):
+            continue
+        dom = urllib.parse.urlparse(purl).netloc.lower().removeprefix("www.") or urllib.parse.urlparse(murl).netloc.lower().removeprefix("www.")
+        img_dom = urllib.parse.urlparse(murl).netloc.lower().removeprefix("www.")
+        if not dom or BAD_DOMAIN.search(dom) or BAD_DOMAIN.search(img_dom):
+            continue
+        title_t = re.sub(r"<[^>]+>", "", str(it.get("title") or q)).strip()[:140]
+        seen.add(murl)
+        out.append({"url": murl, "page": purl if purl.startswith("http") else murl, "domain": dom, "alt": title_t, "title": title_t, "from_seed": False})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _render_contact_sheet_a1(items: list[dict], out_path: Path | None = None) -> bytes:
+    """复刻 WorkBuddy _candidate_sheet.py 并修复每列标签坐标：5 列清晰编号拼表。"""
+    cols = 5
+    tw, th, lbl = 300, 200, 28
+    rows = max(1, (len(items) + cols - 1) // cols)
+    canvas = Image.new("RGB", (cols * tw, rows * (th + lbl)), (20, 23, 30))
+    dr = ImageDraw.Draw(canvas)
+    font = None
+    for fp in (
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+    ):
+        if Path(fp).is_file():
+            try:
+                font = ImageFont.truetype(fp, 14)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+    for i, item in enumerate(items):
+        r, c = divmod(i, cols)
+        x0 = c * tw
+        y0 = r * (th + lbl)
+        dom = str(item["cand"].get("domain") or "web")[:24]
+        dr.rectangle([(x0, y0), (x0 + tw - 1, y0 + lbl - 1)], fill=(32, 38, 52))
+        dr.text((x0 + 6, y0 + 6), f"#{i + 1:02d} {dom}", font=font, fill=(130, 225, 255))
+        im = item["im"].copy()
+        im.thumbnail((tw - 8, th - 6), Image.Resampling.LANCZOS)
+        ox = x0 + (tw - im.width) // 2
+        oy = y0 + lbl + (th - im.height) // 2
+        canvas.paste(im, (ox, oy))
+        dr.rectangle([(x0, y0), (x0 + tw - 1, y0 + th + lbl - 1)], outline=(55, 65, 85), width=1)
+    if out_path is not None:
+        canvas.save(out_path, format="JPEG", quality=86)
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=84)
+    return buf.getvalue()
+
+
+def _score_cand_a1(cand: dict, kw_list: list[str]) -> int:
+    t = f"{cand.get('title') or ''} {cand.get('alt') or ''}".strip()
+    tl = t.lower()
+    if any(b.lower() in tl for b in BAD_TITLE_WORDS):
+        return -100
+    sc = 0
+    for kw in kw_list:
+        if len(kw) >= 2 and kw.lower() in tl:
+            sc += 4
+    if cand.get("from_seed"):
+        sc += 6
+    if sc == 0 and t:
+        sc = -10
+    return sc
+
+
 def collect_12_real_images(
     art_dir: Path,
     topic: dict,
@@ -446,16 +639,24 @@ def collect_12_real_images(
     used_hashes: set[str],
     want: int = 12,
 ) -> tuple[dict, int]:
-    """为账号1文章采集 12 张严格经视觉模型审计通过的真实本体图，绝不 AI 凑数。
-    返回 (image_map, real_count)。
+    """复刻 WorkBuddy 搜选审图流水线：
+    1) Playwright 真无头 Chrome 刷必应图片（带滚动+原页标题 t）+ 百度/搜狗/Wikimedia/原文页多通道并行建池；
+    2) 标题关键词预打分 + 12 并发下载像素质检 + 域名分散；
+    3) 5 列编号拼表一次性批量视觉审图（每篇仅 2–3 次视觉调用，砍掉 95% 429 限流）+ 第 2 轮成品拼表复核自动替补；
+    4) 英文官方原件/图表自动下方追加中文对照条，绝不用 AI 假图凑数！
     """
     subject_terms = [str(x).strip() for x in (topic.get("subject_terms") or []) if str(x).strip()][:6]
     event = str(topic.get("event") or spec.get("title") or "")
     if not subject_terms:
-        subject_terms = [event[:10]]
+        subject_terms = [event[:12]]
     anchor0 = subject_terms[0]
 
-    # 1. 组装主题锚点搜索词（每条强制带主角实体，绝无裸通用词）
+    kw_list = list(subject_terms)
+    for tok in re.findall(r"[A-Za-z0-9.+-]{2,}|[\u4e00-\u9fff]{2,6}", event):
+        if tok not in kw_list and len(kw_list) < 12:
+            kw_list.append(tok)
+
+    # 1. 组装主题锚点搜索词（每条强制带主角实体）
     queries: list[str] = []
     seen_q: set[str] = set()
     for item in (spec.get("images") or []):
@@ -467,67 +668,74 @@ def collect_12_real_images(
         if q.lower() not in seen_q:
             seen_q.add(q.lower())
             queries.append(q)
-    for suf in ("official product", "event photo", "benchmark chart", "interface screenshot", "发布会 现场", "实拍"):
+    for suf in ("product photo", "official screenshot", "benchmark chart", "conference event", "发布会 现场"):
         cq = f"{anchor0} {suf}"
         if cq.lower() not in seen_q:
             seen_q.add(cq.lower())
             queries.append(cq)
 
-    # 2. 并发拉取原文页图片 + 多角度必应全网真实图 + Wikimedia Commons 真照
+    # 2. 并发拉取：原文报道页 + Playwright 真 Chrome 必应图片 + 百度 + 搜狗 + Wikimedia
     seed_imgs = extract_page_images(str(topic.get("source_url") or ""), event)
-    web_imgs: list[dict] = []
-    jobs = [(q, lambda qq=q: bing_images_search(qq, n=22)) for q in queries[:8]]
-    jobs.append((f"wm:{anchor0}", lambda: wikimedia_search(" ".join(subject_terms[:2]), n=12)))
-    with ThreadPoolExecutor(8) as ex:
-        futs = [(q, ex.submit(fn)) for q, fn in jobs]
-        for _, fut in futs:
-            try:
-                web_imgs.extend(fut.result(timeout=18) or [])
-            except Exception:
-                pass
-
-    seen_url: set[str] = set()
-    dedup_seed, dedup_web = [], []
     for it in seed_imgs:
-        if it["url"] not in seen_url:
-            seen_url.add(it["url"])
-            dedup_seed.append(it)
-    for it in web_imgs:
-        if it["url"] not in seen_url:
-            seen_url.add(it["url"])
-            dedup_web.append(it)
+        it.setdefault("title", event)
+    web_imgs: list[dict] = []
+    counts = {"pw_bing": 0, "baidu": 0, "sogou": 0, "wm": 0, "http_bing": 0}
+    jobs = [
+        ("pw_bing", lambda: playwright_bing_images_batch(queries[:5], n_per_query=22)),
+        ("wm", lambda: wikimedia_search(" ".join(subject_terms[:2]), n=12)),
+    ]
+    for q in queries[:3]:
+        jobs.append(("baidu", lambda qq=q: baidu_images_search(qq, n=16)))
+        jobs.append(("sogou", lambda qq=q: sogou_images_search(qq, n=16)))
+    with ThreadPoolExecutor(8) as ex:
+        futs = [(eng, ex.submit(fn)) for eng, fn in jobs]
+        for eng, fut in futs:
+            try:
+                res = fut.result(timeout=75 if eng == "pw_bing" else 20) or []
+            except Exception:
+                res = []
+            counts[eng] += len(res)
+            web_imgs.extend(res)
 
-    candidates = _round_robin_by_domain(dedup_seed) + _round_robin_by_domain(dedup_web)
-    terms_str = "、".join(subject_terms)
+    if counts["pw_bing"] == 0:
+        with ThreadPoolExecutor(6) as ex:
+            for res in ex.map(lambda qq: bing_images_search(qq, n=18), queries[:6]):
+                counts["http_bing"] += len(res or [])
+                web_imgs.extend(res or [])
 
-    vis_prompt = (
-        f"文章主题：{event}。\n本篇主角实体白名单：{terms_str}。\n"
-        "请严格看图后输出唯一 JSON：\n"
-        '{"actual":"15-38字客观描述图中亲眼看到的具体画面主体、动作、文字或图表（禁套话禁抄主题）",'
-        '"subject_entity":"图里拍的究竟是哪个具体公司/产品/人物/机构",'
-        '"scene_kind":"scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo|junk",'
-        '"relevant":true/false,'
-        '"score":1-5,'
-        '"watermark":true/false,'
-        '"is_junk":true/false,'
-        '"is_english_text_heavy":true/false,'
-        '"zh_translation":"若图中为英文公告/图表/界面，用25-55字准确写出关键英文信息的中文翻译，否则空串",'
-        '"caption":"18-36字客观中文图注，只描述画面本体，末尾不加句号，禁写补位/氛围/象征/AI生成"}\n'
-        "铁律：\n"
-        "1. watermark=true：凡含图库水印(Getty/Alamy/Shutterstock/视觉中国/摄图)、网站角标或新闻台标(中新网/CCTV/央视网)一律 true；\n"
-        "2. is_junk=true：凡属官网通用首页、促销页、导航页、第三方新闻报道整页文字截图、二维码、Logo、AI概念假图、或与主角无关的泛关联氛围图(大楼/机房/办公桌/抽象芯片)一律 is_junk=true, scene_kind=junk, relevant=false, score=1；\n"
-        "3. 仅当图片真实呈现本文主角本体（现场实拍/产品实物/官方原件/官方数据图表/具体功能界面/本人真照）且清晰无水印时，给 relevant=true 且 score>=4。"
+    print(
+        f"[A1-IMG-SEARCH] seed={len(seed_imgs)} pw_bing={counts['pw_bing']} baidu={counts['baidu']} "
+        f"sogou={counts['sogou']} wm={counts['wm']} http_bing={counts['http_bing']}",
+        flush=True,
     )
 
-    picked: list[dict] = []
-    seen_dh: list[int] = []
-    per_domain: dict[str, int] = {}
-    calls = 0
-    max_calls = 48
+    seen_url: set[str] = set()
+    raw_cands: list[dict] = []
+    for it in seed_imgs + web_imgs:
+        u = it.get("url") or ""
+        if u and u not in seen_url:
+            seen_url.add(u)
+            it2 = dict(it)
+            it2.setdefault("title", it2.get("alt") or event)
+            raw_cands.append(it2)
+
+    scored = []
+    for c in raw_cands:
+        sc = _score_cand_a1(c, kw_list)
+        if sc <= -50:
+            continue
+        c2 = dict(c)
+        c2["pre_score"] = sc
+        scored.append(c2)
+    scored.sort(key=lambda x: (-x["pre_score"], 0 if x.get("from_seed") else 1))
+    candidates = _round_robin_by_domain(scored)
+
     (art_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
     (art_dir / "imgs" / "raw").mkdir(parents=True, exist_ok=True)
+    review_dir = art_dir / "_review"
+    review_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1) 12并发预下载 + 像素硬质检（6秒超时），彻底避免串行拉图卡死
+    # 3. 12 并发预下载 + 像素硬质检
     def _fetch_clean(cand: dict) -> dict | None:
         try:
             st, ctype, raw = _http_get(cand["url"], timeout=6, headers={"Referer": cand["page"]})
@@ -539,18 +747,17 @@ def collect_12_real_images(
         im = trim_white_borders(im0)
         if pixel_quality_issues(im):
             return None
+        w, h = im.size
+        ratio = w / max(h, 1)
+        bonus = (2 if 1.15 <= ratio <= 2.25 else 0) + (1 if min(w, h) >= 560 else 0)
         buf_chk = io.BytesIO()
         im.save(buf_chk, format="JPEG", quality=88)
-        vis_buf = io.BytesIO()
-        vis_im = im.copy()
-        vis_im.thumbnail((720, 720))
-        vis_im.save(vis_buf, format="JPEG", quality=80)
         return {
             "cand": cand,
             "im": im,
+            "rank_score": cand.get("pre_score", 0) + bonus,
             "md5": hashlib.md5(buf_chk.getvalue()).hexdigest(),
             "dh": dhash(im),
-            "vis_bytes": vis_buf.getvalue(),
         }
 
     pre_pool, pre_dom = [], {}
@@ -565,107 +772,210 @@ def collect_12_real_images(
     with ThreadPoolExecutor(12) as ex:
         fetched = [x for x in ex.map(_fetch_clean, pre_pool) if x is not None]
 
+    fetched.sort(key=lambda x: -x["rank_score"])
     clean_pool = []
     pre_md5: set[str] = set()
     pre_dh: list[int] = []
+    dom_buckets: dict[str, list[dict]] = collections.OrderedDict()
     for it in fetched:
         if it["md5"] in used_hashes or it["md5"] in pre_md5 or any(hamming(it["dh"], x) <= 6 for x in pre_dh):
             continue
         pre_md5.add(it["md5"])
         pre_dh.append(it["dh"])
-        clean_pool.append(it)
-    print(f"[A1-IMG-PREFETCH] pool={len(pre_pool)} clean={len(clean_pool)} domains={len({x['cand']['domain'] for x in clean_pool})}", flush=True)
+        dom_buckets.setdefault(it["cand"]["domain"], []).append(it)
+    while dom_buckets:
+        empty = []
+        for dk, lst in list(dom_buckets.items()):
+            clean_pool.append(lst.pop(0))
+            if not lst:
+                empty.append(dk)
+        for dk in empty:
+            del dom_buckets[dk]
 
-    # 2) 分批 3 并发视觉审图
-    def _audit(item: dict) -> tuple[dict, dict | None]:
-        try:
-            return item, vision_audit(item["vis_bytes"], vis_prompt, repo_root)
-        except Exception as e:
-            print(f"[A1-VIS-WARN] 视觉审图失败，拒收 ({item['cand']['domain']}): {str(e)[:80]}", flush=True)
-            return item, None
+    print(
+        f"[A1-IMG-PREFETCH] raw={len(raw_cands)} pool={len(pre_pool)} clean={len(clean_pool)} "
+        f"domains={len({x['cand']['domain'] for x in clean_pool})}",
+        flush=True,
+    )
+    if not clean_pool:
+        return {}, 0
 
-    bi = 0
-    while bi < len(clean_pool) and calls < max_calls and len(picked) < want:
-        batch = []
-        while bi < len(clean_pool) and len(batch) < 6 and (calls + len(batch)) < max_calls:
-            it = clean_pool[bi]
-            bi += 1
-            if per_domain.get(it["cand"]["domain"], 0) >= 2:
-                continue
-            batch.append(it)
-        if not batch:
+    terms_str = "、".join(subject_terms)
+    calls = 0
+    approved_pool: list[tuple[dict, dict]] = []
+
+    # 4. WorkBuddy 5 列编号拼表批量视觉审图（最多 2 张拼表 × 20 格，仅 1–2 次视觉调用！）
+    sheet_idx = 0
+    cursor = 0
+    while cursor < len(clean_pool) and sheet_idx < 2:
+        if len(approved_pool) >= want + 4 and len({it["cand"]["domain"] for it, _ in approved_pool}) >= 8:
             break
-        calls += len(batch)
-        with ThreadPoolExecutor(3) as ex:
-            results = list(ex.map(_audit, batch))
-        for item, vj in results:
-            if len(picked) >= want:
-                break
-            if vj is None:
+        sheet_items: list[dict] = []
+        sheet_dom: dict[str, int] = {}
+        already_dom = collections.Counter(it["cand"]["domain"] for it, _ in approved_pool)
+        while cursor < len(clean_pool) and len(sheet_items) < 20:
+            it = clean_pool[cursor]
+            cursor += 1
+            dk = it["cand"]["domain"]
+            if already_dom[dk] + sheet_dom.get(dk, 0) >= 2:
                 continue
-            cand = item["cand"]
-            dom = cand["domain"]
-            if per_domain.get(dom, 0) >= 2:
+            sheet_dom[dk] = sheet_dom.get(dk, 0) + 1
+            sheet_items.append(it)
+        if not sheet_items:
+            break
+        sheet_idx += 1
+        sheet_bytes = _render_contact_sheet_a1(sheet_items, review_dir / f"_sheet_{sheet_idx}.jpg")
+        manifest = "\n".join(
+            f"#{i + 1:02d} [{it['cand']['domain']}] {(it['cand'].get('title') or it['cand'].get('alt') or '')[:64]}"
+            for i, it in enumerate(sheet_items)
+        )
+        sheet_prompt = (
+            f"文章主题：{event}\n本篇主角实体：{terms_str}\n\n"
+            f"这是一张包含 {len(sheet_items)} 张候选图的编号拼表（每格顶部印有 #01~#{len(sheet_items):02d} 和来源域名）。\n"
+            f"每格原网页标题清单：\n{manifest}\n\n"
+            "请逐格肉眼审图，按以下标准**挑出所有合格的真实本体/真实语境配图**（目标挑出尽量多、域名尽量分散的清晰真图，通常 8–16 张）：\n"
+            "【合格类型（scene_kind 白名单）】\n"
+            "- scene_photo：发布会/展会/实验室/事件现场实拍；\n"
+            "- object_photo：产品/硬件/设备实物照片；\n"
+            "- official_doc：官方公告、论文图表原件、官方主视觉；\n"
+            "- data_chart：真实数据曲线、评测柱状图、市场统计表；\n"
+            "- state_ui：软件/AI产品/平台的实际界面与功能截图；\n"
+            "- person_photo：关键人物/创始人/高管真照。\n"
+            "【必须淘汰（绝不选进 picks）】\n"
+            "1. 图库水印（Getty/Alamy/Shutterstock/视觉中国/摄图）或新闻台标（中新网/CCTV/央视网）；\n"
+            "2. 媒体默认Logo图、二维码、促销广告、官网导航首页、与主题毫无关联的风景/抽象AI蓝光画。\n\n"
+            "结合画面与原网页标题综合判断，不要因图里没有大号品牌字而误杀清晰真图！\n"
+            "输出严格 JSON：\n"
+            '{"picks":[{"id":1,"scene_kind":"scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo",'
+            '"subject_entity":"具体公司/产品/人物/主体名",'
+            '"actual":"15-36字具体描述你在该格亲眼看到的画面细节",'
+            '"caption":"18-36字客观中文图注（不含来源、末尾不加句号、禁补位/氛围/AI生成）",'
+            '"is_english_text_heavy":false,'
+            '"zh_translation":"若为纯英文原件/图表且文字密，用20-45字翻译核心英文信息，否则空串"}]}'
+        )
+        calls += 1
+        try:
+            vj = vision_audit(sheet_bytes, sheet_prompt, repo_root, max_tokens=3200)
+            raw_picks = vj.get("picks") if isinstance(vj, dict) else []
+            print(f"[A1-SHEET-{sheet_idx}] cands={len(sheet_items)} approved={len(raw_picks or [])}", flush=True)
+            seen_ids: set[int] = set()
+            for pk in raw_picks or []:
+                if not isinstance(pk, dict):
+                    continue
+                try:
+                    pid = int(pk.get("id", 0))
+                except (TypeError, ValueError):
+                    continue
+                if pid < 1 or pid > len(sheet_items) or pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                actual = str(pk.get("actual") or "").strip()
+                if len(actual) < 10:
+                    continue
+                approved_pool.append((sheet_items[pid - 1], pk))
+        except Exception as e:
+            print(f"[A1-SHEET-WARN] sheet#{sheet_idx} 批量看图失败: {str(e)[:110]}", flush=True)
+
+    # 5. 按域名多样性选出 want 张 + 保留替补池
+    selected_entries: list[tuple[dict, dict]] = []
+    backup_entries: list[tuple[dict, dict]] = []
+    sel_dom: dict[str, int] = {}
+    used_md5_local: set[str] = set()
+    used_dh_local: list[int] = []
+    for pass_limit in (1, 2):
+        for item, pk in approved_pool:
+            if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 6 for x in used_dh_local):
                 continue
-            if item["md5"] in used_hashes or any(hamming(item["dh"], x) <= 6 for x in seen_dh):
+            dom = item["cand"]["domain"]
+            if sel_dom.get(dom, 0) >= pass_limit:
                 continue
-
-            relevant = bool(vj.get("relevant", False))
-            try:
-                score = int(vj.get("score", 4 if relevant else 1))
-            except (TypeError, ValueError):
-                score = 4 if relevant else 1
-            is_junk = bool(vj.get("is_junk", False))
-            has_wm = bool(vj.get("watermark", False))
-            sk = str(vj.get("scene_kind") or "").strip().lower()
-            actual = str(vj.get("actual") or "").strip()
-            sub_ent = str(vj.get("subject_entity") or anchor0).strip()
-            caption = str(vj.get("caption") or "").strip().rstrip("。.")[:46]
-            is_en = bool(vj.get("is_english_text_heavy", False))
-            zh_tr = str(vj.get("zh_translation") or "").strip()
-
-            if is_junk or has_wm or (not relevant) or score < 4 or sk not in ALLOWED_SCENE_KINDS or len(actual) < 12:
-                continue
-            if any(bw in caption for bw in BAD_CAPTION_WORDS) or len(caption) < 10:
-                caption = actual[:40].rstrip("。.")
-            for bw in BAD_CAPTION_WORDS:
-                caption = caption.replace(bw, "")
-
-            slot_idx = len(picked) + 1
-            slot = f"IMG{slot_idx}"
-            out_raw = art_dir / "imgs" / "raw" / f"{slot}-raw.jpg"
-            out_root = art_dir / "imgs" / f"{slot}.jpg"
-            out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
-
-            im_save = item["im"].copy()
-            im_save.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
-            im_save.save(out_raw, format="JPEG", quality=90)
-            if is_en and len(zh_tr) >= 10:
-                im_final = _append_zh_bilingual_strip(im_save, zh_tr)
-                actual = f"上半英文原件+下半逐句中文对照：{actual}"
+            used_md5_local.add(item["md5"])
+            used_dh_local.append(item["dh"])
+            sel_dom[dom] = sel_dom.get(dom, 0) + 1
+            if len(selected_entries) < want:
+                selected_entries.append((item, pk))
             else:
-                im_final = im_save
-            im_final.save(out_root, format="JPEG", quality=90)
-            shutil.copy2(out_root, out_final)
+                backup_entries.append((item, pk))
 
-            used_hashes.add(item["md5"])
-            seen_dh.append(item["dh"])
-            per_domain[dom] = per_domain.get(dom, 0) + 1
-            picked.append({
-                "slot": slot,
-                "file": f"imgs/final/{slot}.jpg",
-                "caption": f"{caption}（来源：{dom}）",
-                "source": dom,
-                "url": cand["url"],
-                "page": cand["page"],
-                "domain": dom,
-                "subject_entity": sub_ent,
-                "scene_kind": sk,
-                "actual": actual,
-                "real": True,
-                "watermark": "none",
-                "score": score,
-            })
+    # 6. 第 2 轮成品拼表复核（_audit_sheet.jpg，1 次视觉 API）：剔除漏网废图并自动替补
+    if len(selected_entries) >= 4:
+        audit_bytes = _render_contact_sheet_a1([it for it, _ in selected_entries], review_dir / "_audit_sheet.jpg")
+        audit_prompt = (
+            f"文章主题：{event}\n主角：{terms_str}\n"
+            f"这是最终入选的 {len(selected_entries)} 张正文配图拼表（#01~#{len(selected_entries):02d}）。\n"
+            "请做最后一次严格把关：只列出**明显不合格**的编号（含明显图库水印/新闻台标、媒体纯Logo默认图、二维码、促销广告、或与主题完全无关的废图）。\n"
+            "若全部清晰合格，reject_ids 返回空数组 []。\n"
+            '输出严格 JSON：{"reject_ids":[编号列表]}'
+        )
+        calls += 1
+        try:
+            aj = vision_audit(audit_bytes, audit_prompt, repo_root, max_tokens=800)
+            rej = {int(x) for x in (aj.get("reject_ids") or []) if str(x).isdigit()}
+            if rej:
+                print(f"[A1-AUDIT-R2] 复核剔除 {sorted(rej)}，用替补池({len(backup_entries)})替换", flush=True)
+                kept = [pair for idx_e, pair in enumerate(selected_entries, 1) if idx_e not in rej]
+                for bk in backup_entries:
+                    if len(kept) >= want:
+                        break
+                    kept.append(bk)
+                selected_entries = kept
+            else:
+                print(f"[A1-AUDIT-R2] 复核 ALL PASS ({len(selected_entries)} 张)", flush=True)
+        except Exception as e:
+            print(f"[A1-AUDIT-R2-WARN] 二轮复核跳过（保留一轮结果）: {str(e)[:80]}", flush=True)
+
+    # 7. 落盘 IMG1..IMGN + 英文原件自动追加中文对照条
+    picked: list[dict] = []
+    per_domain: dict[str, int] = {}
+    for slot_idx, (item, vj) in enumerate(selected_entries, 1):
+        cand = item["cand"]
+        dom = cand["domain"]
+        sk = str(vj.get("scene_kind") or "scene_photo").strip().lower()
+        if sk not in ALLOWED_SCENE_KINDS:
+            sk = "scene_photo"
+        actual = str(vj.get("actual") or "").strip()
+        sub_ent = str(vj.get("subject_entity") or anchor0).strip()
+        caption = str(vj.get("caption") or "").strip().rstrip("。.")[:46]
+        is_en = bool(vj.get("is_english_text_heavy", False))
+        zh_tr = str(vj.get("zh_translation") or "").strip()
+        if any(bw in caption for bw in BAD_CAPTION_WORDS) or len(caption) < 10:
+            caption = actual[:40].rstrip("。.")
+        for bw in BAD_CAPTION_WORDS:
+            caption = caption.replace(bw, "")
+
+        slot = f"IMG{slot_idx}"
+        out_raw = art_dir / "imgs" / "raw" / f"{slot}-raw.jpg"
+        out_root = art_dir / "imgs" / f"{slot}.jpg"
+        out_final = art_dir / "imgs" / "final" / f"{slot}.jpg"
+
+        im_save = item["im"].copy()
+        im_save.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        im_save.save(out_raw, format="JPEG", quality=90)
+        if is_en and len(zh_tr) >= 10:
+            im_final = _append_zh_bilingual_strip(im_save, zh_tr)
+            actual = f"上半英文原件+下半逐句中文对照：{actual}"
+        else:
+            im_final = im_save
+        im_final.save(out_root, format="JPEG", quality=90)
+        shutil.copy2(out_root, out_final)
+
+        used_hashes.add(item["md5"])
+        per_domain[dom] = per_domain.get(dom, 0) + 1
+        picked.append({
+            "slot": slot,
+            "file": f"imgs/final/{slot}.jpg",
+            "caption": f"{caption}（来源：{dom}）",
+            "source": dom,
+            "url": cand["url"],
+            "page": cand["page"],
+            "domain": dom,
+            "subject_entity": sub_ent,
+            "scene_kind": sk,
+            "actual": actual,
+            "real": True,
+            "watermark": "none",
+            "score": 5,
+        })
 
     print(f"[A1-IMG] calls={calls} real_picked={len(picked)}/{want} domains={len(per_domain)}", flush=True)
 

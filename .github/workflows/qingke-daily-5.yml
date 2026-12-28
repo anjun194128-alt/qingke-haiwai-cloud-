@@ -2,8 +2,8 @@ name: 倾刻海外每日5篇（云端凌晨5点定时）
 
 on:
   schedule:
-    # UTC 18:00 = 北京时间（Asia/Shanghai）次日凌晨 02:00
-    - cron: '0 18 * * *'
+    # UTC 16:17 = 北京时间（Asia/Shanghai）次日凌晨 00:17（避开整点塞车，与账号2 02:47 错开 2.5 小时防 429）
+    - cron: '17 16 * * *'
   workflow_dispatch:
     inputs:
       count:
@@ -37,10 +37,13 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 安装依赖
+      - name: 安装依赖与 Playwright 浏览器
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            python -m playwright install chromium
+          fi
 
       - name: 执行倾刻海外云端流水线（仅入草稿箱，绝不群发）
         env:
