@@ -15,6 +15,10 @@ on:
         required: false
         type: boolean
         default: false
+      topics_file:
+        description: '可选：定向重做选题JSON文件路径（留空则正常扫榜）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -62,7 +66,11 @@ jobs:
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             DRY_FLAG="--dry-run"
           fi
-          python cloud/run_daily_5.py --count "$COUNT" $DRY_FLAG
+          TF_FLAG=""
+          if [ -n "${{ github.event.inputs.topics_file }}" ]; then
+            TF_FLAG="--topics-file ${{ github.event.inputs.topics_file }}"
+          fi
+          python cloud/run_daily_5.py --count "$COUNT" $DRY_FLAG $TF_FLAG
 
       - name: 归档运行记录与历史去重表
         if: always()

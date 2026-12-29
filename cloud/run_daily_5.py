@@ -1206,9 +1206,18 @@ def _normalize_paragraphs_35_a1(md: str, max_chars: int = 35) -> str:
 
 
 def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
-    """确保 [[IMG1]]..[[IMG{real_cnt}]] 全部落进正文（防 LLM 漏写 IMG2..12 导致只插 1 张图），且不连排、不紧贴小标题。"""
+    """确保 [[IMG1]]..[[IMG{real_cnt}]] 全部落进正文且每个图位只出现一次（防 LLM 重复输出同一 [[IMGk]] 导致 30 张重复图）。"""
     for k in range(real_cnt + 1, 13):
         md = re.sub(rf"^\s*\[\[IMG{k}\]\]\s*$", "", md, flags=re.M)
+    # 先去重：每个 [[IMGk]] 仅保留首次出现
+    seen_slots: set[str] = set()
+    def _dedup_slot(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok in seen_slots:
+            return ""
+        seen_slots.add(tok)
+        return tok
+    md = re.sub(r"\[\[IMG\d+\]\]", _dedup_slot, md)
     existing = {int(m) for m in re.findall(r"\[\[IMG(\d+)\]\]", md)}
     missing = [k for k in range(1, real_cnt + 1) if k not in existing]
     if not missing:
@@ -1510,6 +1519,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=5)
     ap.add_argument("--dry-run", action="store_true", help="只生成本地成品并跑门禁，不上传公众号草稿箱")
+    ap.add_argument("--topics-file", type=str, default="", help="可选：定向重做选题JSON路径")
     args = ap.parse_args()
 
     tz_cn = dt.timezone(dt.timedelta(hours=8))
@@ -1519,12 +1529,22 @@ def main() -> int:
 
     hist = json.loads(HISTORY_PATH.read_text(encoding="utf-8")) if HISTORY_PATH.exists() else {"account": "倾刻海外", "topics": []}
     hist_titles = [t.get("title", "") for t in hist.get("topics", [])]
+    hist_slugs = [t.get("slug", "") for t in hist.get("topics", [])]
 
-    candidates = scan_boards(batch_dir / "records")
-    # 多选候选题（至少 count*2 或 3 题），单篇不过门禁时自动顺延下一题，过一篇入一篇！
-    want_cands = max(args.count * 2, 3)
-    topics = select_topics(candidates, hist_titles, want_cands, today_str)
-    print(f"[TOPICS] 选定候选 {len(topics)} 题（目标交付 {args.count} 篇）", flush=True)
+    if args.topics_file:
+        tf = REPO_ROOT / args.topics_file
+        raw_topics = json.loads(tf.read_text(encoding="utf-8"))
+        topics = [
+            t for t in raw_topics
+            if not any(t.get("slug", "").lower() in hs.lower() for hs in hist_slugs)
+        ]
+        print(f"[TOPICS-RECOVERY] 从 {args.topics_file} 加载 {len(topics)}/{len(raw_topics)} 篇未发布有效选题（目标交付 {args.count} 篇）", flush=True)
+    else:
+        candidates = scan_boards(batch_dir / "records")
+        # 多选候选题（至少 count*2 或 3 题），单篇不过门禁时自动顺延下一题，过一篇入一篇！
+        want_cands = max(args.count * 2, 3)
+        topics = select_topics(candidates, hist_titles, want_cands, today_str)
+        print(f"[TOPICS] 选定候选 {len(topics)} 题（目标交付 {args.count} 篇）", flush=True)
 
     used_hashes: set[str] = set()
     passed_list = []
