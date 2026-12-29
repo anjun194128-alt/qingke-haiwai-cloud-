@@ -96,6 +96,21 @@ def render_body(markdown: str, mapping: dict) -> str:
             result.append(f'<h2 style="{H2_STYLE}">{inline(line[3:])}</h2>')
         else:
             result.append(f'<p style="{P_STYLE}">{inline(line)}</p>')
+    # 方法论 §八：组装后 DOM P/I 序列硬校验（拦截连续 >=3 图文末堆图及前 50% 无图）
+    dom_seq = []
+    for seg in result:
+        if seg.startswith("<img"):
+            dom_seq.append("I")
+        elif seg.startswith("<p "):
+            dom_seq.append("P")
+    seq_s = "".join(dom_seq)
+    if "III" in seq_s:
+        raise ValueError("DOM 序列检测到文末堆图或连续 >=3 张图 (III)")
+    p_cnt = seq_s.count("P")
+    if "I" in seq_s and p_cnt >= 6:
+        first_i_p = seq_s[:seq_s.index("I")].count("P")
+        if first_i_p > int(p_cnt * 0.50):
+            raise ValueError(f"正文前 50% 无配图（首图位于第 {first_i_p}/{p_cnt} 段后）")
     body = "\n".join(result)
     if "[[" in body:
         raise ValueError("正文存在未转换的模板标记")
