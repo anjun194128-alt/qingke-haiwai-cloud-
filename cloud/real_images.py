@@ -480,8 +480,9 @@ def playwright_bing_images_batch(queries: list[str], n_per_query: int = 22) -> l
                 return []
             ctx = browser.new_context(user_agent=UA, viewport={"width": 1440, "height": 1000})
             page = ctx.new_page()
-            for q in queries[:5]:
-                url = "https://www.bing.com/images/search?q=" + urllib.parse.quote(q) + "&form=HDRSC2&first=1"
+            for q in queries[:6]:
+                bing_host = "https://cn.bing.com" if re.search(r"[\u4e00-\u9fff]", q) else "https://www.bing.com"
+                url = f"{bing_host}/images/search?q=" + urllib.parse.quote(q) + "&form=HDRSC2&first=1"
                 try:
                     page.goto(url, timeout=25000, wait_until="domcontentloaded")
                     page.wait_for_timeout(1400)
@@ -711,7 +712,7 @@ def collect_12_real_images(
         if q.lower() not in seen_q:
             seen_q.add(q.lower())
             queries.append(q)
-    for suf in ("product photo", "official screenshot", "benchmark chart", "conference event", "发布会 现场"):
+    for suf in ("2026 product photo", "2026 official interface screenshot", "benchmark data chart", "2026 conference keynote", "2026 发布会 现场 实拍"):
         cq = f"{anchor0} {suf}"
         if cq.lower() not in seen_q:
             seen_q.add(cq.lower())
@@ -954,8 +955,9 @@ def collect_12_real_images(
             "只要出现以下任一问题，立刻把编号列入 reject_ids（宁可误杀绝不放水）：\n"
             "1. 莫名其妙跑题、拍的是同品牌其他商品、旧型号串台、无关剧照、泛关联电脑桌/机房/风景/AI蓝光概念画；\n"
             "2. 画面盖着硕大标题字的视频封面、促销广告、二维码、纯白底文字网页截图；\n"
-            "3. 四角或边缘带任何水印或台标（雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/Getty/Alamy/视觉中国）。\n"
-            "只有全部 100% 干净且强贴题时，reject_ids 才返回 []。\n"
+            "3. 四角或边缘带任何水印或台标（雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/Getty/Alamy/视觉中国）；\n"
+            "4. 同主体/同场景重复凑数：同一公司Logo、同一栋大楼外墙、同一发布会相同机位全篇最多保留 1-2 张，超出立刻把多余重复格编号列入 reject_ids！\n"
+            "只有全部 100% 干净、强贴题且视角不重复时，reject_ids 才返回 []。\n"
             '输出严格 JSON：{"reject_ids":[编号列表]}'
         )
         calls += 1
@@ -1042,7 +1044,7 @@ def collect_12_real_images(
         picked.append({
             "slot": slot,
             "file": f"imgs/final/{slot}.jpg",
-            "caption": f"{caption}（来源：{dom}）",
+            "caption": f"{caption}（{SCENE_KIND_TO_ENTITY_TYPE.get(sk, '现场实拍')} · 来源：{dom}）",
             "source": dom,
             "url": cand["url"],
             "page": cand["page"],
