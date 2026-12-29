@@ -1206,24 +1206,14 @@ def _normalize_paragraphs_35_a1(md: str, max_chars: int = 35) -> str:
 
 
 def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
-    """确保 [[IMG1]]..[[IMG{real_cnt}]] 全部落进正文且每个图位只出现一次（防 LLM 重复输出同一 [[IMGk]] 导致 30 张重复图）。"""
-    for k in range(real_cnt + 1, 13):
-        md = re.sub(rf"^\s*\[\[IMG{k}\]\]\s*$", "", md, flags=re.M)
-    # 先去重：每个 [[IMGk]] 仅保留首次出现
-    seen_slots: set[str] = set()
-    def _dedup_slot(m: re.Match) -> str:
-        tok = m.group(0)
-        if tok in seen_slots:
-            return ""
-        seen_slots.add(tok)
-        return tok
-    md = re.sub(r"\[\[IMG\d+\]\]", _dedup_slot, md)
-    existing = {int(m) for m in re.findall(r"\[\[IMG(\d+)\]\]", md)}
-    missing = [k for k in range(1, real_cnt + 1) if k not in existing]
-    if not missing:
-        return md
-
-    blocks = [b.strip() for b in re.split(r"\n\s*\n", md) if b.strip()]
+    """将 [[IMG1]]..[[IMG{real_cnt}]] 全篇浮点等分均匀重排到最终短段正文中：
+    - 彻底剥离大模型初稿阶段堆在文章前 15% 的旧 [[IMGn]] 标记（防止前密后空、尾部 60-90 段无图）；
+    - 按全篇总段数等分，每个大段（约 7-10 个短段）下面均匀配 1 张图，首图落在前 5%，尾图落在后 94%；
+    - 在理想等分点 ±2 段窗口内优先选含数字/实体的事实证据段，避开纯议论短句与紧贴 ## 小标题后首句。
+    """
+    # 1. 先清除正文里所有旧 [[IMGn]]（无论是否重复或堆在开头），保留 [[COMIC]]
+    cleaned = re.sub(r"\s*\[\[IMG\d+\]\]\s*", "\n\n", md)
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", cleaned) if b.strip()]
 
     def _is_plain(b: str) -> bool:
         return not b.startswith("## ") and not re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", b)
@@ -1239,7 +1229,7 @@ def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
             return -5
         return sc
 
-    while sum(1 for b in blocks if _is_plain(b)) < real_cnt + 2:
+    while sum(1 for b in blocks if _is_plain(b)) < real_cnt + 4:
         cand_i, best_len = -1, 0
         for i, b in enumerate(blocks):
             if _is_plain(b) and (b.count("。") + b.count("？") + b.count("！")) >= 2 and len(b) > best_len:
@@ -1253,53 +1243,49 @@ def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
         mid = len(sents) // 2
         blocks[cand_i:cand_i + 1] = ["".join(sents[:mid]).strip(), "".join(sents[mid:]).strip()]
 
-    comic_pos = next((i for i, b in enumerate(blocks) if b == "[[COMIC]]"), len(blocks))
-    elig = []
-    for i in range(comic_pos):
-        if not _is_plain(blocks[i]):
-            continue
-        nxt = blocks[i + 1] if i + 1 < len(blocks) else ""
-        if re.fullmatch(r"\[\[IMG\d+\]\]", nxt):
-            continue
-        elig.append(i)
-    if len(elig) < len(missing):
-        # 也允许在 [[COMIC]] 之后的普通段落前/后补齐剩余图位（如果前文段数仍偏少）
-        for i in range(comic_pos + 1, len(blocks)):
-            if _is_plain(blocks[i]) and i not in elig:
-                elig.append(i)
-    if not elig:
+    # 把 [[COMIC]] 移到文末倒数第 2 段之后（若存在），确保全部正文段落都参与等分排图
+    has_comic = any(b == "[[COMIC]]" for b in blocks)
+    blocks_no_comic = [b for b in blocks if b != "[[COMIC]]"]
+    plain_idxs = [i for i, b in enumerate(blocks_no_comic) if _is_plain(b)]
+    n_p = len(plain_idxs)
+    k_need = min(real_cnt, n_p)
+    if k_need <= 0:
         return "\n\n".join(blocks)
 
-    # 方法论 §二：优先选事实证据段（避开纯议论短句），若缺 IMG1 则锁定在全文前 8%
-    ev_elig = [i for i in elig if _ev_score(blocks[i]) >= 0]
-    use_elig = ev_elig if len(ev_elig) >= len(missing) else elig
-    step = max(1, len(use_elig) // (len(missing) + 1))
-    pick_pos: list[int] = []
-    idx = 0
-    if 1 in missing and use_elig:
-        head_cap = max(1, min(len(use_elig) - 1, int(len(use_elig) * 0.08)))
-        first_p = max(use_elig[:head_cap + 1], key=lambda i: _ev_score(blocks[i]))
-        pick_pos.append(first_p)
-        idx = use_elig.index(first_p) + max(2, step)
-    while len(pick_pos) < len(missing) and idx < len(use_elig):
-        win = use_elig[idx:min(len(use_elig), idx + max(2, step))]
-        best_i = max(win, key=lambda i: _ev_score(blocks[i]))
-        if not pick_pos or best_i - pick_pos[-1] >= 2:
-            pick_pos.append(best_i)
-        idx += step
-    if len(pick_pos) < len(missing):
-        for p in elig:
-            if len(pick_pos) >= len(missing):
-                break
-            if p not in pick_pos:
-                pick_pos.append(p)
-    pick_pos.sort()
-    insert_map = {pos: f"[[IMG{k}]]" for pos, k in zip(pick_pos, missing)}
+    start_r = max(2, min(5, round(n_p * 0.05)))
+    end_r = min(n_p - 3, max(start_r + k_need * 2, n_p - max(3, min(5, round(n_p * 0.05)))))
+    if end_r <= start_r:
+        start_r, end_r = 0, n_p - 1
+
+    chosen_ranks: list[int] = []
+    for j in range(k_need):
+        ideal = round(start_r + j * (end_r - start_r) / max(1, k_need - 1)) if k_need > 1 else n_p // 2
+        lo = max(0 if j == 0 else chosen_ranks[-1] + 2, ideal - 2)
+        hi = min(n_p - 1, ideal + 2)
+        if lo > hi:
+            lo = hi = min(n_p - 1, (chosen_ranks[-1] + 2) if chosen_ranks else ideal)
+        best_r = ideal if lo <= ideal <= hi else lo
+        best_sc = -999
+        for r in range(lo, hi + 1):
+            bi = plain_idxs[r]
+            sc = _ev_score(blocks_no_comic[bi]) * 2 - abs(r - ideal)
+            if bi + 1 < len(blocks_no_comic) and blocks_no_comic[bi + 1].startswith("## "):
+                sc += 2
+            if bi - 1 >= 0 and blocks_no_comic[bi - 1].startswith("## "):
+                sc -= 3
+            if sc > best_sc:
+                best_sc = sc
+                best_r = r
+        chosen_ranks.append(best_r)
+
+    insert_map = {plain_idxs[r]: f"[[IMG{idx_k}]]" for idx_k, r in enumerate(chosen_ranks, 1)}
     out_blocks: list[str] = []
-    for i, b in enumerate(blocks):
+    for i, b in enumerate(blocks_no_comic):
         out_blocks.append(b)
         if i in insert_map:
             out_blocks.append(insert_map[i])
+    if has_comic:
+        out_blocks.append("[[COMIC]]")
     return "\n\n".join(out_blocks)
 
 
