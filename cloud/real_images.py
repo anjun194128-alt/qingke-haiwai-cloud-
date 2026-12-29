@@ -615,19 +615,52 @@ def _render_contact_sheet_a1(items: list[dict], out_path: Path | None = None) ->
     return buf.getvalue()
 
 
-def _score_cand_a1(cand: dict, kw_list: list[str]) -> int:
+GENERIC_STOP_KWS = {
+    "发布", "上线", "曝光", "推出", "宣布", "回应", "公司", "中国", "用户", "市场", "平台", "技术", "系统",
+    "行业", "产品", "最新", "正式", "首次", "全球", "未来", "时代", "升级", "方案", "报告", "数据", "消息",
+    "ai", "new", "report", "data", "model", "models", "tech", "news", "the", "for", "with", "and", "from",
+    "2025", "2026", "2027", "how", "why", "what", "will", "over", "into", "after", "about",
+}
+
+
+def _extract_strict_kws(subject_terms: list[str], event: str) -> list[str]:
+    out: list[str] = []
+    for raw in list(subject_terms or []) + re.findall(r"[A-Za-z0-9.+-]{2,}|[\u4e00-\u9fff]{2,6}", event or ""):
+        k = str(raw).strip()
+        if len(k) < 2 or k.lower() in GENERIC_STOP_KWS or re.fullmatch(r"\d+(?:\.\d+)?", k):
+            continue
+        if k.lower() not in {x.lower() for x in out}:
+            out.append(k)
+        if len(out) >= 10:
+            break
+    return out or [str(x).strip() for x in (subject_terms or []) if str(x).strip()][:3]
+
+
+def _score_cand_a1(cand: dict, kw_list: list[str], core_anchors: list[str] | None = None) -> int:
+    """严格对齐 WorkBuddy SOP §5.2：黑名单词 -100、主题专名零命中 -50（直接淘汰，不进拼表）。"""
     t = f"{cand.get('title') or ''} {cand.get('alt') or ''}".strip()
     tl = t.lower()
+    dom = str(cand.get("domain") or "").lower()
     if any(b.lower() in tl for b in BAD_TITLE_WORDS):
         return -100
+    if any(bd in dom for bd in ("bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "taobao.com", "1688.com", "jd.com", "pinduoduo.com", "xiaohongshu.com", "chiphell.com", "gsmarena.com")):
+        return -100
+    if cand.get("from_seed"):
+        return 12
     sc = 0
+    core_hit = 0
+    for kw in (core_anchors or [])[:4]:
+        if len(kw) >= 2 and kw.lower() in tl:
+            sc += 6
+            core_hit += 1
     for kw in kw_list:
         if len(kw) >= 2 and kw.lower() in tl:
-            sc += 4
-    if cand.get("from_seed"):
-        sc += 6
-    if sc == 0 and t:
-        sc = -10
+            sc += 3
+    # WorkBuddy SOP §5.2 铁律：非原文页图若网页标题完全未命中本篇核心实体，直接 -50 淘汰！
+    if core_hit == 0 and sc == 0:
+        return -50
+    if core_anchors and core_hit == 0 and sc < 6:
+        return -50
     return sc
 
 
@@ -651,10 +684,8 @@ def collect_12_real_images(
         subject_terms = [event[:12]]
     anchor0 = subject_terms[0]
 
-    kw_list = list(subject_terms)
-    for tok in re.findall(r"[A-Za-z0-9.+-]{2,}|[\u4e00-\u9fff]{2,6}", event):
-        if tok not in kw_list and len(kw_list) < 12:
-            kw_list.append(tok)
+    kw_list = _extract_strict_kws(subject_terms, event)
+    core_anchors = [k for k in subject_terms if len(k) >= 2 and k.lower() not in GENERIC_STOP_KWS][:4] or kw_list[:3]
 
     # 1. 组装主题锚点搜索词（每条强制带主角实体）
     queries: list[str] = []
@@ -721,7 +752,7 @@ def collect_12_real_images(
 
     scored = []
     for c in raw_cands:
-        sc = _score_cand_a1(c, kw_list)
+        sc = _score_cand_a1(c, kw_list, core_anchors=core_anchors)
         if sc <= -50:
             continue
         c2 = dict(c)
@@ -804,10 +835,10 @@ def collect_12_real_images(
     calls = 0
     approved_pool: list[tuple[dict, dict]] = []
 
-    # 4. WorkBuddy 5 列编号拼表批量视觉审图（最多 2 张拼表 × 20 格，仅 1–2 次视觉调用！）
+    # 4. WorkBuddy 5 列编号拼表严格零容忍视觉审图（最多 3 张拼表 × 20 格，宁缺毋滥）
     sheet_idx = 0
     cursor = 0
-    while cursor < len(clean_pool) and sheet_idx < 2:
+    while cursor < len(clean_pool) and sheet_idx < 3:
         if len(approved_pool) >= want + 4 and len({it["cand"]["domain"] for it, _ in approved_pool}) >= 8:
             break
         sheet_items: list[dict] = []
@@ -830,21 +861,25 @@ def collect_12_real_images(
             for i, it in enumerate(sheet_items)
         )
         sheet_prompt = (
-            f"文章主题：{event}\n本篇主角实体：{terms_str}\n\n"
+            f"文章主题：{event}\n本篇核心主角：{terms_str}\n\n"
             f"这是一张包含 {len(sheet_items)} 张候选图的编号拼表（每格顶部印有 #01~#{len(sheet_items):02d} 和来源域名）。\n"
             f"每格原网页标题清单：\n{manifest}\n\n"
-            "请逐格肉眼审图，按以下标准**挑出所有合格的真实本体/真实语境配图**（目标挑出尽量多、域名尽量分散的清晰真图，通常 8–16 张）：\n"
-            "【合格类型（scene_kind 白名单）】\n"
-            "- scene_photo：发布会/展会/实验室/事件现场实拍；\n"
-            "- object_photo：产品/硬件/设备实物照片；\n"
-            "- official_doc：官方公告、论文图表原件、官方主视觉；\n"
-            "- data_chart：真实数据曲线、评测柱状图、市场统计表；\n"
-            "- state_ui：软件/AI产品/平台的实际界面与功能截图；\n"
-            "- person_photo：关键人物/创始人/高管真照。\n"
-            "【必须淘汰（绝不选进 picks）】\n"
-            "1. 图库水印（Getty/Alamy/Shutterstock/视觉中国/摄图）或新闻台标（中新网/CCTV/央视网）；\n"
-            "2. 媒体默认Logo图、二维码、促销广告、官网导航首页、与主题毫无关联的风景/抽象AI蓝光画。\n\n"
-            "结合画面与原网页标题综合判断，不要因图里没有大号品牌字而误杀清晰真图！\n"
+            "【核心铁律（SOP 零容忍标准）：图是证物，不是装饰！宁缺毋滥，宁可只选 3 张也绝不放进 1 张莫名其妙的废图！】\n"
+            "请逐格严格肉眼核验，**只挑选画面本身能直接证明本篇主角/事件/产品的清晰真图**：\n"
+            "【唯一允许的 6 类本体证据图（scene_kind）】\n"
+            "- scene_photo：与本事件直接对应的发布会/展会/实验室/现场实拍；\n"
+            "- object_photo：本篇主角产品/硬件/设备的清晰实物照片（严禁旧型号/同品牌无关商品串台）；\n"
+            "- official_doc：官方公告、论文图表原件、官方发布主视觉；\n"
+            "- data_chart：与本事件直接对应的真实数据曲线、评测柱状图、市场统计表；\n"
+            "- state_ui：本篇主角软件/AI模型/平台的实际运行界面与功能截图；\n"
+            "- person_photo：本篇核心当事人/创始人/高管的真实照片。\n"
+            "【以下 6 类必须一票否决（绝对不可选进 picks）】\n"
+            "1. 跑题或同品牌错产品：画面拍的不是本文讲的具体产品/事件、无关影视剧照、无关动物/风景/卡车/食物、或同品牌的其他商品，一律淘汰！\n"
+            "2. 泛关联氛围图：通用机房机柜、空办公室、写字楼外观、抽象蓝光AI概念图、通用敲键盘/背影图，一律淘汰！\n"
+            "3. 视频封面与营销图：画面盖着硕大黄白大字的视频封面图、电商价格促销海报、二维码、App导流图、奇形抠图/拼图，一律淘汰！\n"
+            "4. 任何角落水印或台标：只要画面四角或边缘带任何平台水印或台标（Getty/Alamy/Shutterstock/视觉中国/摄图/雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/央视网），一律淘汰！\n"
+            "5. 纯白底密集文字网页报道截图，一律淘汰！\n"
+            "6. AI 生成插画/3D塑料渲染假图，一律淘汰！\n\n"
             "输出严格 JSON：\n"
             '{"picks":[{"id":1,"scene_kind":"scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo",'
             '"subject_entity":"具体公司/产品/人物/主体名",'
@@ -903,8 +938,12 @@ def collect_12_real_images(
         audit_prompt = (
             f"文章主题：{event}\n主角：{terms_str}\n"
             f"这是最终入选的 {len(selected_entries)} 张正文配图拼表（#01~#{len(selected_entries):02d}）。\n"
-            "请做最后一次严格把关：只列出**明显不合格**的编号（含明显图库水印/新闻台标、媒体纯Logo默认图、二维码、促销广告、或与主题完全无关的废图）。\n"
-            "若全部清晰合格，reject_ids 返回空数组 []。\n"
+            "请执行 WorkBuddy SOP 终极一票否决测试：把图注盖住，只看每格画面本身——读者能否一眼确认它直接证明这篇文章的主题与主角？\n"
+            "只要出现以下任一问题，立刻把编号列入 reject_ids（宁可误杀绝不放水）：\n"
+            "1. 莫名其妙跑题、拍的是同品牌其他商品、旧型号串台、无关剧照、泛关联电脑桌/机房/风景/AI蓝光概念画；\n"
+            "2. 画面盖着硕大标题字的视频封面、促销广告、二维码、纯白底文字网页截图；\n"
+            "3. 四角或边缘带任何水印或台标（雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/Getty/Alamy/视觉中国）。\n"
+            "只有全部 100% 干净且强贴题时，reject_ids 才返回 []。\n"
             '输出严格 JSON：{"reject_ids":[编号列表]}'
         )
         calls += 1
@@ -923,6 +962,32 @@ def collect_12_real_images(
                 print(f"[A1-AUDIT-R2] 复核 ALL PASS ({len(selected_entries)} 张)", flush=True)
         except Exception as e:
             print(f"[A1-AUDIT-R2-WARN] 二轮复核跳过（保留一轮结果）: {str(e)[:80]}", flush=True)
+
+    # 6.5 按 spec["images"] 逐槽位语义对位重排（SOP §6.3：让每张图精准落到最贴合的段落槽位，不再按域名盲排！）
+    spec_imgs = spec.get("images") or []
+    if spec_imgs and len(selected_entries) > 1:
+        def _grams(txt: str) -> set[str]:
+            g = set()
+            for seg in re.findall(r"[\u4e00-\u9fff]{2,}", txt or ""):
+                for ii in range(len(seg) - 1):
+                    g.add(seg[ii:ii + 2])
+            for en in re.findall(r"[a-z0-9]{2,}", (txt or "").lower()):
+                g.add(en)
+            return g
+
+        rem = list(selected_entries)
+        aligned: list[tuple[dict, dict]] = []
+        for si in range(len(selected_entries)):
+            sp_i = spec_imgs[si] if si < len(spec_imgs) and isinstance(spec_imgs[si], dict) else {}
+            sg = _grams(f"{sp_i.get('search_query', '')} {sp_i.get('proves', '')} {sp_i.get('segment', '')} {sp_i.get('expect', '')}")
+            best_k, best_sc = 0, -1
+            for k, (it_c, vj_c) in enumerate(rem):
+                ig = _grams(f"{vj_c.get('subject_entity', '')} {vj_c.get('actual', '')} {vj_c.get('caption', '')} {it_c['cand'].get('title', '')}")
+                sc = len(sg & ig)
+                if sc > best_sc:
+                    best_sc, best_k = sc, k
+            aligned.append(rem.pop(best_k))
+        selected_entries = aligned
 
     # 7. 落盘 IMG1..IMGN + 英文原件自动追加中文对照条
     picked: list[dict] = []
