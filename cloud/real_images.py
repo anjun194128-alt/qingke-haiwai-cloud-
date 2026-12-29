@@ -38,8 +38,11 @@ BAD_IMG = re.compile(
 )
 BAD_DOMAIN = re.compile(
     r"(shutterstock|gettyimages|alamy|vcg\.com|699pic|tuchong|quanjing|nipic|huitu|58pic|ooopic|shetu66|"
-    r"istockphoto|dreamstime|123rf|depositphotos|stock\.adobe|freepik|vecteezy|youtube\.com|youtu\.be|"
-    r"pinterest\.|tiktok\.|douyin\.com|sketchfab\.com|csdn\.net|geekdaxue\.co)",
+    r"istockphoto|dreamstime|123rf|depositphotos|stock\.adobe|freepik|vecteezy|youtube\.com|youtu\.be|ytimg\.com|"
+    r"pinterest\.|tiktok\.|douyin\.com|sketchfab\.com|csdn\.net|csdnimg\.cn|geekdaxue\.co|bilibili\.com|hdslb\.com|"
+    r"xueqiu\.com|imedao\.com|chiphell\.com|gsmarena\.com|qcc\.com|qichacha\.com|tianyancha\.com|"
+    r"taobao\.com|alicdn\.com|1688\.com|jd\.com|360buyimg\.com|pinduoduo\.com|xiaohongshu\.com|xhscdn\.com|"
+    r"people\.com|tmz\.com|eonline\.com|imdb\.com|variety\.com|hollywoodreporter\.com)",
     re.I,
 )
 BAD_CAPTION_WORDS = (
@@ -280,7 +283,16 @@ def extract_page_images(page_url: str, title_hint: str) -> list[dict]:
     urls = []
     for m in re.findall(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)["\']', html_txt, re.I):
         urls.append(m)
-    for m in re.findall(r'<img\b[^>]+(?:data-src|data-original|src)=["\']([^"\']+)["\']', html_txt, re.I):
+    # 严防抓取网页侧边栏/推荐阅读/娱乐广告缩略图：仅在 <article>/<main> 主体区域提取正文图片，先剔除 aside/nav/footer/related
+    body_html = html_txt
+    m_art = re.search(r"<article\b[^>]*>(.*?)</article>", html_txt, re.I | re.S) or re.search(
+        r"<main\b[^>]*>(.*?)</main>", html_txt, re.I | re.S
+    )
+    if m_art:
+        body_html = m_art.group(1)
+    body_html = re.sub(r"<(?:aside|nav|footer|header|script|style)\b[^>]*>.*?</(?:aside|nav|footer|header|script|style)>", "", body_html, flags=re.I | re.S)
+    body_html = re.sub(r"<(?:div|section|ul)\b[^>]*(?:related|recommend|sidebar|trending|more-news|most-read|popular)[^>]*>.*?</(?:div|section|ul)>", "", body_html, flags=re.I | re.S)
+    for m in re.findall(r'<img\b[^>]+(?:data-src|data-original|src)=["\']([^"\']+)["\']', body_html, re.I):
         urls.append(m)
     out, seen = [], set()
     for src in urls:
@@ -289,7 +301,7 @@ def extract_page_images(page_url: str, title_hint: str) -> list[dict]:
             continue
         seen.add(u)
         out.append({"url": u, "page": page_url, "domain": dom, "alt": title_hint, "from_seed": True})
-        if len(out) >= 12:
+        if len(out) >= 5:
             break
     return out
 
@@ -1016,7 +1028,8 @@ def collect_12_real_images(
         im_save = item["im"].copy()
         im_save.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
         im_save.save(out_raw, format="JPEG", quality=90)
-        if is_en and len(zh_tr) >= 10:
+        # 仅对纯英文官方文件原件或数据图表追加底部中文对照条，严禁给普通实拍照片/建筑招牌贴白底翻译条
+        if sk in ("official_doc", "data_chart") and is_en and len(zh_tr) >= 12:
             im_final = _append_zh_bilingual_strip(im_save, zh_tr)
             actual = f"上半英文原件+下半逐句中文对照：{actual}"
         else:
