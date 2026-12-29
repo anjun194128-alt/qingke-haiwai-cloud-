@@ -1228,6 +1228,17 @@ def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
     def _is_plain(b: str) -> bool:
         return not b.startswith("## ") and not re.fullmatch(r"\[\[(?:IMG\d+|COMIC)\]\]", b)
 
+    def _ev_score(b: str) -> int:
+        s = re.sub(r"\[\[/?[OY]\]\]", "", b).strip()
+        sc = 0
+        if re.search(r"\d+", s):
+            sc += 3
+        if re.search(r"[A-Za-z][A-Za-z0-9.+-]{2,}|《[^》]{2,20}》", s):
+            sc += 3
+        if len(re.findall(r"[\u4e00-\u9fff]", s)) <= 13 and sc == 0:
+            return -5
+        return sc
+
     while sum(1 for b in blocks if _is_plain(b)) < real_cnt + 2:
         cand_i, best_len = -1, 0
         for i, b in enumerate(blocks):
@@ -1259,13 +1270,22 @@ def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
     if not elig:
         return "\n\n".join(blocks)
 
-    step = max(1, len(elig) // (len(missing) + 1))
+    # 方法论 §二：优先选事实证据段（避开纯议论短句），若缺 IMG1 则锁定在全文前 8%
+    ev_elig = [i for i in elig if _ev_score(blocks[i]) >= 0]
+    use_elig = ev_elig if len(ev_elig) >= len(missing) else elig
+    step = max(1, len(use_elig) // (len(missing) + 1))
     pick_pos: list[int] = []
     idx = 0
-    for _ in missing:
-        if idx >= len(elig):
-            break
-        pick_pos.append(elig[idx])
+    if 1 in missing and use_elig:
+        head_cap = max(1, min(len(use_elig) - 1, int(len(use_elig) * 0.08)))
+        first_p = max(use_elig[:head_cap + 1], key=lambda i: _ev_score(blocks[i]))
+        pick_pos.append(first_p)
+        idx = use_elig.index(first_p) + max(2, step)
+    while len(pick_pos) < len(missing) and idx < len(use_elig):
+        win = use_elig[idx:min(len(use_elig), idx + max(2, step))]
+        best_i = max(win, key=lambda i: _ev_score(blocks[i]))
+        if not pick_pos or best_i - pick_pos[-1] >= 2:
+            pick_pos.append(best_i)
         idx += step
     if len(pick_pos) < len(missing):
         for p in elig:
