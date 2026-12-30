@@ -1,0 +1,26 @@
+{
+  "account": 1,
+  "batch": "daily-five-20261231",
+  "items": [
+    {
+      "slug": "20261231-snapchat-teen-time-limit",
+      "action": "created",
+      "media_id": "YekIR7ukl-le9xl3tFuFaqHqdsx_0PY8P-BgQUzvaUCqBBGe35p0Jkb8WFSM55ic",
+      "checks": {
+        "links_14": true,
+        "linktype_14": true,
+        "no_md_link": true,
+        "title_match": true,
+        "author_match": true,
+        "img_count_local": 15,
+        "img_count_remote": 15,
+        "img_count_ok": true,
+        "profile_x2": true,
+        "stmt_one": true,
+        "no_local_src": true,
+        "no_h1": true,
+        "published": false
+      }
+    }
+  ]
+}
