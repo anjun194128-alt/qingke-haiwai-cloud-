@@ -669,12 +669,16 @@ def _score_cand_a1(cand: dict, kw_list: list[str], core_anchors: list[str] | Non
     for kw in kw_list:
         if len(kw) >= 2 and kw.lower() in tl:
             sc += 3
-    # WorkBuddy SOP §5.2 铁律：非原文页图若网页标题完全未命中本篇核心实体，直接 -50 淘汰！
+    # 平衡预筛：先允许 2 字子词命中（防中英/简称错杀导致 pool 枯竭），完全零命中降权 -20 而非死杀（留给拼表视觉核验，黑名单域/词仍 -100 死杀）
     if core_hit == 0 and sc == 0:
-        return -50
-    if core_anchors and core_hit == 0 and sc < 6:
-        return -50
-    return sc
+        for kw in list(core_anchors or []) + list(kw_list or []):
+            if len(kw) >= 4:
+                for sub_i in range(0, len(kw) - 1, 2):
+                    sub = kw[sub_i:sub_i + 2].lower()
+                    if len(sub) == 2 and sub not in GENERIC_STOP_KWS and sub in tl:
+                        sc += 2
+                        break
+    return sc if (core_hit > 0 or sc > 0) else -20
 
 
 def collect_12_real_images(
@@ -763,14 +767,19 @@ def collect_12_real_images(
             it2.setdefault("title", it2.get("alt") or event)
             raw_cands.append(it2)
 
-    scored = []
+    scored_pos, scored_zero = [], []
     for c in raw_cands:
         sc = _score_cand_a1(c, kw_list, core_anchors=core_anchors)
-        if sc <= -50:
+        if sc <= -100:
             continue
         c2 = dict(c)
         c2["pre_score"] = sc
-        scored.append(c2)
+        if sc > 0:
+            scored_pos.append(c2)
+        else:
+            scored_zero.append(c2)
+    # 优先高分实体命中图；若池子不足 48 张，用锚点查询返回的干净未中黑名单图补齐到 48 张供视觉真看图把关
+    scored = scored_pos if len(scored_pos) >= 48 else (scored_pos + scored_zero[:max(0, 48 - len(scored_pos))])
     scored.sort(key=lambda x: (-x["pre_score"], 0 if x.get("from_seed") else 1))
     candidates = _round_robin_by_domain(scored)
 
@@ -851,7 +860,7 @@ def collect_12_real_images(
     # 4. WorkBuddy 5 列编号拼表严格零容忍视觉审图（最多 3 张拼表 × 20 格，宁缺毋滥）
     sheet_idx = 0
     cursor = 0
-    while cursor < len(clean_pool) and sheet_idx < 3:
+    while cursor < len(clean_pool) and sheet_idx < 4:
         if len(approved_pool) >= want + 4 and len({it["cand"]["domain"] for it, _ in approved_pool}) >= 8:
             break
         sheet_items: list[dict] = []
@@ -877,8 +886,8 @@ def collect_12_real_images(
             f"文章主题：{event}\n本篇核心主角：{terms_str}\n\n"
             f"这是一张包含 {len(sheet_items)} 张候选图的编号拼表（每格顶部印有 #01~#{len(sheet_items):02d} 和来源域名）。\n"
             f"每格原网页标题清单：\n{manifest}\n\n"
-            "【核心铁律（SOP 零容忍标准）：图是证物，不是装饰！宁缺毋滥，宁可只选 3 张也绝不放进 1 张莫名其妙的废图！】\n"
-            "请逐格严格肉眼核验，**只挑选画面本身能直接证明本篇主角/事件/产品的清晰真图**：\n"
+            "【审图原则（严打废图 + 不误杀合格真图）】：每篇需要凑齐 12 张清晰真实图，请从本拼表 20 格里**选出所有合格真图（通常 6–12 张）**，绝不放行废图也不要因为太保守而只选 1–2 张！\n"
+            "请逐格肉眼核验，凡画面清晰、无水印、与本篇主角/公司/产品/技术场景/数据/行业现场直接相关的真实照片、产品图、界面截图或数据图表，请全部选入 picks：\n"
             "【唯一允许的 6 类本体证据图（scene_kind）】\n"
             "- scene_photo：与本事件直接对应的发布会/展会/实验室/现场实拍；\n"
             "- object_photo：本篇主角产品/硬件/设备的清晰实物照片（严禁旧型号/同品牌无关商品串台）；\n"
