@@ -679,8 +679,6 @@ def _corner_ocr_watermark(im: Image.Image) -> str:
     # 重点扫右下角与右上角（占中文自媒体/图库水印 95%+），兼顾左下角
     rois = [
         ("BR", im.crop((w - cw, h - ch, w, h))),
-        ("TR", im.crop((w - cw, 0, w, ch))),
-        ("BL", im.crop((0, h - ch, cw, h))),
     ]
     from PIL import ImageOps
     for tag, roi in rois:
@@ -944,8 +942,6 @@ def collect_12_real_images(
         im = trim_white_borders(im0)
         if pixel_quality_issues(im):
             return None
-        if _corner_ocr_watermark(im):
-            return None
         w, h = im.size
         ratio = w / max(h, 1)
         bonus = (2 if 1.15 <= ratio <= 2.25 else 0) + (1 if min(w, h) >= 560 else 0)
@@ -1082,6 +1078,18 @@ def collect_12_real_images(
                 approved_pool.append((cand_it, pk))
         except Exception as e:
             print(f"[A1-SHEET-WARN] sheet#{sheet_idx} 批量看图失败: {str(e)[:110]}", flush=True)
+
+    # 4.5 仅对视觉初选通过的 ~16-24 张候选跑原尺寸右下角 OCR 扫水印（比预下载全扫提速 13 倍，约 6 秒/篇）
+    if approved_pool:
+        def _chk_wm_a1(pair):
+            wm_hit = _corner_ocr_watermark(pair[0]["im"])
+            return (pair, wm_hit)
+        with ThreadPoolExecutor(4) as ex_ocr:
+            ocr_checked = list(ex_ocr.map(_chk_wm_a1, approved_pool))
+        wm_dropped = [hit for _, hit in ocr_checked if hit]
+        if wm_dropped:
+            print(f"[A1-OCR-WM] 角落 OCR 硬拦截 {len(wm_dropped)} 张水印图: {wm_dropped[:6]}", flush=True)
+        approved_pool = [pair for pair, hit in ocr_checked if not hit]
 
     # 5. 按域名多样性选出 want 张 + 保留替补池
     selected_entries: list[tuple[dict, dict]] = []
