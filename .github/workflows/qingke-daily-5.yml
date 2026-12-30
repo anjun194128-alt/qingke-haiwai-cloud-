@@ -92,7 +92,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y fonts-noto-cjk fonts-noto-cjk-extra fonts-liberation
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-cjk-extra fonts-liberation tesseract-ocr tesseract-ocr-chi-sim
 
       - name: 安装依赖与 Playwright 浏览器
         if: steps.check.outputs.skip != 'true'
