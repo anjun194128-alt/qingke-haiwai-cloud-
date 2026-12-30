@@ -183,19 +183,40 @@ def _parse_json_obj(raw: str) -> dict:
     try:
         return json.loads(cand, strict=False)
     except json.JSONDecodeError:
-        # 兼容模型输出多个 JSON 块或尾部带额外解释/多余大括号（Extra data）
-        try:
-            obj, _ = json.JSONDecoder(strict=False).raw_decode(s[i:])
-            if isinstance(obj, dict):
-                return obj
-        except Exception:
-            pass
-        # 尝试去掉尾逗号后再解析
+        pass
+    try:
+        obj, _ = json.JSONDecoder(strict=False).raw_decode(s[i:])
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    try:
         cleaned = re.sub(r",\s*([}\]])", r"\1", cand)
         obj, _ = json.JSONDecoder(strict=False).raw_decode(cleaned)
         if isinstance(obj, dict):
             return obj
-        raise
+    except Exception:
+        pass
+    # 兼容 glm-4v-flash 在 1024 token 处截断 picks 数组：逐个抢救截断点之前的所有完整对象
+    m_pk = re.search(r'"picks"\s*:\s*\[', s[i:])
+    if m_pk:
+        dec = json.JSONDecoder(strict=False)
+        pos = i + m_pk.end()
+        recovered = []
+        while pos < len(s):
+            brace = s.find("{", pos)
+            if brace < 0:
+                break
+            try:
+                item, end_pos = dec.raw_decode(s, brace)
+                if isinstance(item, dict) and "id" in item:
+                    recovered.append(item)
+                pos = end_pos
+            except Exception:
+                break
+        if recovered:
+            return {"picks": recovered}
+    raise ValueError("JSON 解析失败: " + s[:120])
 
 
 _DEAD_VIS: dict[str, float] = {}
