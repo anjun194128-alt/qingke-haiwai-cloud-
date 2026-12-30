@@ -242,7 +242,7 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path, max_tokens: int
 
     zkey = _load_key("ZHIPU_API_KEY", repo_root)
     if zkey:
-        for zm in ("glm-4v-flash", "glm-4.6v-flash"):
+        for zm in ("glm-4.6v-flash", "glm-4v-flash"):
             kid = f"z:{zm}"
             if _DEAD_VIS.get(kid, 0) > time.time():
                 continue
