@@ -239,7 +239,7 @@ def vision_audit(img_bytes: bytes, prompt: str, repo_root: Path, max_tokens: int
                     ],
                 }],
                 "temperature": 0.15,
-                "max_tokens": max_tokens,
+                "max_tokens": min(max_tokens, 1024) if zm == "glm-4v-flash" else max_tokens,
             }
             if zm == "glm-4.6v-flash":
                 payload["thinking"] = {"type": "disabled"}
@@ -779,7 +779,7 @@ def collect_12_real_images(
         else:
             scored_zero.append(c2)
     # 优先高分实体命中图；若池子不足 48 张，用锚点查询返回的干净未中黑名单图补齐到 48 张供视觉真看图把关
-    scored = scored_pos if len(scored_pos) >= 48 else (scored_pos + scored_zero[:max(0, 48 - len(scored_pos))])
+    scored = scored_pos if len(scored_pos) >= 28 else (scored_pos + scored_zero[:max(0, 28 - len(scored_pos))])
     scored.sort(key=lambda x: (-x["pre_score"], 0 if x.get("from_seed") else 1))
     candidates = _round_robin_by_domain(scored)
 
