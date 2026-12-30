@@ -42,7 +42,7 @@ BAD_DOMAIN = re.compile(
     r"pinterest\.|tiktok\.|douyin\.com|sketchfab\.com|csdn\.net|csdnimg\.cn|geekdaxue\.co|bilibili\.com|hdslb\.com|"
     r"xueqiu\.com|imedao\.com|chiphell\.com|gsmarena\.com|qcc\.com|qichacha\.com|tianyancha\.com|"
     r"taobao\.com|alicdn\.com|1688\.com|jd\.com|360buyimg\.com|pinduoduo\.com|xiaohongshu\.com|xhscdn\.com|"
-    r"people\.com|tmz\.com|eonline\.com|imdb\.com|variety\.com|hollywoodreporter\.com)",
+    r"people\.com|tmz\.com|eonline\.com|imdb\.com|variety\.com|hollywoodreporter\.com|autohome\.com\.cn|dongchedi\.com|yiche\.com|bitauto\.com)",
     re.I,
 )
 BAD_CAPTION_WORDS = (
@@ -92,7 +92,7 @@ def _http_get(url: str, timeout: int = 14, headers: dict | None = None) -> tuple
         return r.status, (r.headers.get("content-type") or ""), r.read()
 
 
-def dhash(img: Image.Image, size: int = 8) -> int:
+def dhash(img: Image.Image, size: int = 16) -> int:
     g = img.convert("L").resize((size + 1, size), Image.Resampling.LANCZOS)
     px = list(g.getdata())
     bits = 0
@@ -649,6 +649,150 @@ def _extract_strict_kws(subject_terms: list[str], event: str) -> list[str]:
     return out or [str(x).strip() for x in (subject_terms or []) if str(x).strip()][:3]
 
 
+
+# ── v1.1.2 四套代码级硬拦截（不靠免费视觉模型自觉）──────────────────────────────
+WATERMARK_OCR_RE = re.compile(
+    r"知乎|微博|头条|雪球|CSDN|IT之家|懂车帝|汽车之家|易车|公众号|豆包|AI生成|即梦|可灵|"
+    r"视觉中国|摄图|昵图|南方\+|潮新闻|极客之选|极客时间|科技Daily|长江车市|车市|央视|中新网|"
+    r"Getty|Alamy|Shutterstock|gsmarena|chiphell|@[A-Za-z0-9\u4e00-\u9fff_\-]{2,}",
+    re.I,
+)
+BAD_SCENE_URL_RE = re.compile(
+    r"/(?:pricing|plans?|promo|discount|coupon|cart|checkout|login|signin|signup|register|"
+    r"download|app-?down|search|tag|category)/",
+    re.I,
+)
+CROSS_CAT_JUNK_WORDS = (
+    "卡通", "动漫", "动画角色", "表情包", "游戏图标", "水泵", "离心泵", "饺子", "点心",
+    "风景照", "海岛", "旅游景点", "壁纸", "自拍照", "婚纱", "护肤品", "保健品", "粽子",
+)
+
+
+def _corner_ocr_watermark(im: Image.Image) -> str:
+    """用本地 tesseract 扫描原图四角（放大 2 倍 + 反色双通道），直接代码级拦截极小平台水印/角标。"""
+    import shutil
+    import subprocess
+    if not shutil.which("tesseract"):
+        return ""
+    w, h = im.size
+    cw, ch = max(80, int(w * 0.38)), max(44, int(h * 0.18))
+    # 重点扫右下角与右上角（占中文自媒体/图库水印 95%+），兼顾左下角
+    rois = [
+        ("BR", im.crop((w - cw, h - ch, w, h))),
+        ("TR", im.crop((w - cw, 0, w, ch))),
+        ("BL", im.crop((0, h - ch, cw, h))),
+    ]
+    from PIL import ImageOps
+    for tag, roi in rois:
+        gray = roi.convert("L").resize((roi.width * 2, roi.height * 2), Image.Resampling.LANCZOS)
+        # 同时跑正色和反色（白字黑底如 @科技Daily 必须反色才能被 tesseract 100% 识别）
+        for variant in (ImageOps.autocontrast(gray), ImageOps.invert(ImageOps.autocontrast(gray))):
+            buf = io.BytesIO()
+            variant.save(buf, format="PNG")
+            try:
+                proc = subprocess.run(
+                    ["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", "6"],
+                    input=buf.getvalue(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.5,
+                )
+                txt = proc.stdout.decode("utf-8", errors="ignore").strip()
+                m = WATERMARK_OCR_RE.search(txt)
+                if m:
+                    return f"{tag}:{m.group(0)}"
+            except Exception:
+                continue
+    return ""
+
+
+def _is_bad_scene_url(page_url: str, img_url: str) -> bool:
+    """v1.1.2 E13 URL 形态硬拦截：封死促销页/定价页/下载页/搜索页及汽车门户牌照水印站。"""
+    for u in (page_url or "", img_url or ""):
+        if BAD_SCENE_URL_RE.search(u):
+            return True
+    return False
+
+
+def _entity_matches_topic(subject_entity: str, actual: str, title: str, anchors: list[str], event: str) -> bool:
+    """v1.1.2 〇·补：代码级 subject_entity 实体命中与跨品类错图硬校验。"""
+    blob = f"{subject_entity} {actual}".lower()
+    ev_low = f"{event} {' '.join(anchors)}".lower()
+    # 1. 拦明显跨品类无关废图（除非文章本身就在写这类主题）
+    for jw in CROSS_CAT_JUNK_WORDS:
+        if jw in blob and jw not in ev_low:
+            return False
+    # 2. 同品牌错品类专项拦截（例：写 PlayStation/PS5/游戏 却配索尼相机/镜头；写手机/耳机却配汽车/家电）
+    if any(k in ev_low for k in ("playstation", "ps5", "游戏", "玩家", "steam")) and any(k in blob for k in ("相机", "微单", "单反", "镜头", "camera")) and not any(k in ev_low for k in ("相机", "摄影", "camera")):
+        return False
+    if any(k in ev_low for k in ("耳机", "freeclip", "手表", "平板")) and any(k in blob for k in ("汽车", "轿车", "suv")) and not any(k in ev_low for k in ("汽车", "车", "智驾")):
+        return False
+    # 3. 至少与主角词/事件词存在 1 个有效词元交集（含 2 字中文词干或英文品牌词）
+    full_blob = f"{subject_entity} {actual} {title}".lower()
+    toks = []
+    for raw in list(anchors or []) + re.findall(r"[A-Za-z0-9.+-]{2,}|[\u4e00-\u9fff]{2,6}", event or ""):
+        k = str(raw).strip().lower()
+        if len(k) >= 2 and k not in GENERIC_STOP_KWS and not re.fullmatch(r"\d+(?:\.\d+)?", k):
+            toks.append(k)
+            if len(k) >= 4 and re.search(r"[\u4e00-\u9fff]", k):
+                for i in range(0, len(k) - 1, 2):
+                    sub = k[i:i + 2]
+                    if len(sub) == 2 and sub not in GENERIC_STOP_KWS:
+                        toks.append(sub)
+    if not toks:
+        return True
+    return any(tk in full_blob for tk in set(toks))
+
+
+def _render_audit_sheet_with_corner_zoom(items: list[dict], get_im, out_path: Path | None = None) -> bytes:
+    """v1.1.2 E7 + watermark_scan.py 升级：二轮成品复核拼表每格下方自带「原尺寸右下角 2x 放大特写条」，
+    不增加任何额外视觉 API 次数，却让 300px 缩略图里看不清的 12px 角落水印 100% 现形！"""
+    cols = 4
+    tw, th, lbl, zoom_h = 340, 200, 26, 56
+    rows = max(1, (len(items) + cols - 1) // cols)
+    canvas = Image.new("RGB", (cols * tw, rows * (th + lbl + zoom_h)), (18, 22, 30))
+    dr = ImageDraw.Draw(canvas)
+    font = None
+    for fp in (
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+    ):
+        if Path(fp).is_file():
+            try:
+                font = ImageFont.truetype(fp, 13)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+    for i, item in enumerate(items):
+        r, c = divmod(i, cols)
+        x0 = c * tw
+        y0 = r * (th + lbl + zoom_h)
+        dom = str(item["cand"].get("domain") or "web")[:22]
+        dr.rectangle([(x0, y0), (x0 + tw - 1, y0 + lbl - 1)], fill=(32, 38, 52))
+        dr.text((x0 + 6, y0 + 5), f"#{i + 1:02d} {dom}", font=font, fill=(130, 225, 255))
+        orig = get_im(item)
+        im = orig.copy()
+        im.thumbnail((tw - 8, th - 6), Image.Resampling.LANCZOS)
+        canvas.paste(im, (x0 + (tw - im.width) // 2, y0 + lbl + (th - im.height) // 2))
+        # 原图右下角 38%x18% 高清特写条，贴在格子底部供视觉模型直视水印
+        ow, oh = orig.size
+        br = orig.crop((int(ow * 0.62), int(oh * 0.82), ow, oh))
+        br.thumbnail((tw - 10, zoom_h - 6), Image.Resampling.LANCZOS)
+        zy = y0 + lbl + th
+        dr.rectangle([(x0, zy), (x0 + tw - 1, zy + zoom_h - 1)], fill=(12, 14, 20))
+        canvas.paste(br, (x0 + (tw - br.width) // 2, zy + (zoom_h - br.height) // 2))
+        dr.text((x0 + 4, zy + 2), "BR-ZOOM", font=font, fill=(255, 190, 80))
+        dr.rectangle([(x0, y0), (x0 + tw - 1, y0 + lbl + th + zoom_h - 1)], outline=(60, 72, 92), width=1)
+    if out_path is not None:
+        canvas.save(out_path, format="JPEG", quality=88)
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=86)
+    return buf.getvalue()
+
+
 def _score_cand_a1(cand: dict, kw_list: list[str], core_anchors: list[str] | None = None) -> int:
     """严格对齐 WorkBuddy SOP §5.2：黑名单词 -100、主题专名零命中 -50（直接淘汰，不进拼表）。"""
     t = f"{cand.get('title') or ''} {cand.get('alt') or ''}".strip()
@@ -656,7 +800,7 @@ def _score_cand_a1(cand: dict, kw_list: list[str], core_anchors: list[str] | Non
     dom = str(cand.get("domain") or "").lower()
     if any(b.lower() in tl for b in BAD_TITLE_WORDS):
         return -100
-    if any(bd in dom for bd in ("bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "taobao.com", "1688.com", "jd.com", "pinduoduo.com", "xiaohongshu.com", "chiphell.com", "gsmarena.com")):
+    if _is_bad_scene_url(str(cand.get("page") or ""), str(cand.get("url") or "")) or any(bd in dom for bd in ("bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "taobao.com", "1688.com", "jd.com", "pinduoduo.com", "xiaohongshu.com", "chiphell.com", "gsmarena.com", "autohome.com.cn", "dongchedi.com", "yiche.com", "bitauto.com", "xueqiu.com", "csdn.net")):
         return -100
     if cand.get("from_seed"):
         return 12
@@ -800,6 +944,8 @@ def collect_12_real_images(
         im = trim_white_borders(im0)
         if pixel_quality_issues(im):
             return None
+        if _corner_ocr_watermark(im):
+            return None
         w, h = im.size
         ratio = w / max(h, 1)
         bonus = (2 if 1.15 <= ratio <= 2.25 else 0) + (1 if min(w, h) >= 560 else 0)
@@ -831,7 +977,7 @@ def collect_12_real_images(
     pre_dh: list[int] = []
     dom_buckets: dict[str, list[dict]] = collections.OrderedDict()
     for it in fetched:
-        if it["md5"] in used_hashes or it["md5"] in pre_md5 or any(hamming(it["dh"], x) <= 6 for x in pre_dh):
+        if it["md5"] in used_hashes or it["md5"] in pre_md5 or any(hamming(it["dh"], x) <= 28 for x in pre_dh):
             continue
         pre_md5.add(it["md5"])
         pre_dh.append(it["dh"])
@@ -929,7 +1075,11 @@ def collect_12_real_images(
                 actual = str(pk.get("actual") or "").strip()
                 if len(actual) < 10:
                     continue
-                approved_pool.append((sheet_items[pid - 1], pk))
+                cand_it = sheet_items[pid - 1]
+                sub_ent_chk = str(pk.get("subject_entity") or "").strip()
+                if not _entity_matches_topic(sub_ent_chk, actual, str(cand_it["cand"].get("title") or ""), core_anchors, event):
+                    continue
+                approved_pool.append((cand_it, pk))
         except Exception as e:
             print(f"[A1-SHEET-WARN] sheet#{sheet_idx} 批量看图失败: {str(e)[:110]}", flush=True)
 
@@ -937,15 +1087,19 @@ def collect_12_real_images(
     selected_entries: list[tuple[dict, dict]] = []
     backup_entries: list[tuple[dict, dict]] = []
     sel_dom: dict[str, int] = {}
+    sel_page: dict[str, int] = {}
     used_md5_local: set[str] = set()
     used_dh_local: list[int] = []
     for pass_limit in (1, 2):
         for item, pk in approved_pool:
-            if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 6 for x in used_dh_local):
+            if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 28 for x in used_dh_local):
                 continue
             dom = item["cand"]["domain"]
-            if sel_dom.get(dom, 0) >= pass_limit:
+            pg_u = str(item["cand"].get("page") or "")
+            if sel_dom.get(dom, 0) >= pass_limit or (pg_u and sel_page.get(pg_u, 0) >= 2):
                 continue
+            if pg_u:
+                sel_page[pg_u] = sel_page.get(pg_u, 0) + 1
             used_md5_local.add(item["md5"])
             used_dh_local.append(item["dh"])
             sel_dom[dom] = sel_dom.get(dom, 0) + 1
@@ -956,7 +1110,7 @@ def collect_12_real_images(
 
     # 6. 第 2 轮成品拼表复核（_audit_sheet.jpg，1 次视觉 API）：剔除漏网废图并自动替补
     if len(selected_entries) >= 4:
-        audit_bytes = _render_contact_sheet_a1([it for it, _ in selected_entries], review_dir / "_audit_sheet.jpg")
+        audit_bytes = _render_audit_sheet_with_corner_zoom([it for it, _ in selected_entries], lambda x: x["im"], review_dir / "_audit_sheet.jpg")
         audit_prompt = (
             f"文章主题：{event}\n主角：{terms_str}\n"
             f"这是最终入选的 {len(selected_entries)} 张正文配图拼表（#01~#{len(selected_entries):02d}）。\n"
@@ -964,7 +1118,7 @@ def collect_12_real_images(
             "只要出现以下任一问题，立刻把编号列入 reject_ids（宁可误杀绝不放水）：\n"
             "1. 莫名其妙跑题、拍的是同品牌其他商品、旧型号串台、无关剧照、泛关联电脑桌/机房/风景/AI蓝光概念画；\n"
             "2. 画面盖着硕大标题字的视频封面、促销广告、二维码、纯白底文字网页截图；\n"
-            "3. 四角或边缘带任何水印或台标（雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/Getty/Alamy/视觉中国）；\n"
+            "3. 请特别重点盯紧每格底部的【BR-ZOOM 右下角放大特写条】！只要出现任何平台水印、@博主名、公众号、汽车之家/懂车帝、台标或图库字样，立刻列入 reject_ids；\n"
             "4. 同主体/同场景重复凑数：同一公司Logo、同一栋大楼外墙、同一发布会相同机位全篇最多保留 1-2 张，超出立刻把多余重复格编号列入 reject_ids！\n"
             "只有全部 100% 干净、强贴题且视角不重复时，reject_ids 才返回 []。\n"
             '输出严格 JSON：{"reject_ids":[编号列表]}'
