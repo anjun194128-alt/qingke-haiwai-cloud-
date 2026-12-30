@@ -175,10 +175,27 @@ def pixel_quality_issues(img: Image.Image) -> list[str]:
 def _parse_json_obj(raw: str) -> dict:
     s = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw or "").strip(), flags=re.I)
     s = re.sub(r"<think>.*?</think>", "", s, flags=re.S).strip()
-    i, j = s.find("{"), s.rfind("}")
-    if i >= 0 and j > i:
-        s = s[i:j + 1]
-    return json.loads(s, strict=False)
+    i = s.find("{")
+    if i < 0:
+        raise ValueError("未找到 JSON 起始大括号")
+    j = s.rfind("}")
+    cand = s[i:j + 1] if j > i else s[i:]
+    try:
+        return json.loads(cand, strict=False)
+    except json.JSONDecodeError:
+        # 兼容模型输出多个 JSON 块或尾部带额外解释/多余大括号（Extra data）
+        try:
+            obj, _ = json.JSONDecoder(strict=False).raw_decode(s[i:])
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        # 尝试去掉尾逗号后再解析
+        cleaned = re.sub(r",\s*([}\]])", r"\1", cand)
+        obj, _ = json.JSONDecoder(strict=False).raw_decode(cleaned)
+        if isinstance(obj, dict):
+            return obj
+        raise
 
 
 _DEAD_VIS: dict[str, float] = {}
