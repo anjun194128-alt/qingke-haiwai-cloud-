@@ -904,7 +904,7 @@ def collect_12_real_images(
             counts[eng] += len(res)
             web_imgs.extend(res)
 
-    if counts["pw_bing"] == 0:
+    if counts["pw_bing"] < 40:
         with ThreadPoolExecutor(6) as ex:
             for res in ex.map(lambda qq: bing_images_search(qq, n=18), queries[:6]):
                 counts["http_bing"] += len(res or [])
