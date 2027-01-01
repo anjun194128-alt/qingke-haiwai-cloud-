@@ -123,6 +123,18 @@ def evaluate(art_dir: Path) -> list[str]:
         ):
             violations.append("G5 视觉审计为模板化回填自证（body_claim 全为『证明…相关论述』且全 match=True）")
 
+    # G6(S3) 泛关联物件黑名单：若 caption/subject_entity 落入泛关联氛围物件且对应段落未提及，直接拦截
+    _s3_bad = ("官网首页", "机房网线", "写字楼外观", "空办公室", "抽象蓝光", "概念插画")
+    if src_imgs:
+        _plan_segs = [str(x.get("segment") or "") for x in plan_imgs]
+        for _idx_s, _si in enumerate(src_imgs):
+            _blob_s = f"{_si.get('subject_entity', '')} {_si.get('caption', '')}"
+            _seg_s = _plan_segs[_idx_s] if _idx_s < len(_plan_segs) else ""
+            for _gw in _s3_bad:
+                if _gw in _blob_s and _gw not in _seg_s:
+                    violations.append(f"G6(S3) 泛关联氛围图拦截：第{_idx_s + 1}格含「{_gw}」但对应段落未提及")
+                    break
+
     return violations
 
 
