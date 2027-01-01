@@ -283,18 +283,27 @@ def build_viewpoint_outline(topic: dict, api_key: str, out_path: Path | None = N
         return ""
 
 
-def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str, str]:
-    """Step 07【公众号发布审校】：专门优化标题、开头与结尾，并校验 1800-2000 字与标记完整性。"""
+def run_publish_review(title: str, md_text: str, api_key: str, recent_titles: list[str] | None = None, style_idx: int = 0) -> tuple[str, str, str]:
+    """Step 07【公众号发布审校】：专门优化标题（限长去套路）、开头与结尾，并校验 1800-2000 字与标记完整性。"""
     if not _any_text_channel_ready():
         return title, md_text, "skipped"
     headline_rule = _read_ww("headline.md")
     review_rule = _read_ww("review.md")
+    hl_styles = [
+        "直陈述硬事实+核心数字",
+        "反常识反差",
+        "具体业务/工作场景",
+        "实测/对比结果",
+        "精准悬念提问",
+    ]
+    chosen_hl = hl_styles[style_idx % len(hl_styles)]
+    recent_str = "；".join((recent_titles or [])[-5:]) or "（暂无）"
     sys_p = (
         "你执行 wechat-writer Step 07【公众号发布审校】。\n"
         f"{headline_rule}\n\n{review_rule}\n\n"
         "任务：审校下面这篇文章的标题、开头前两段与结尾段（中段只删明显重复废话、不重做破坏原节奏），确保：\n"
-        "1. 标题同时具备热点词 + 强钩子 + 普通人利益视角；\n"
-        "2. 开头零铺垫直切读者切身关系，结尾有明确站队与可执行动作、无强行升华；\n"
+        f"1. 标题严格 **16–26 字**（绝不超过 28 字），采用【{chosen_hl}】风格，**严禁**出现「别被/别跟风/饭碗/钱包/韭菜/冤大头/算清这笔账/这笔账」等焦虑套话，避开近 5 篇句式（{recent_str}）；\n"
+        "2. 开头零铺垫直切具体数字/事实/冲突（严禁「作为一名…观察者」「当你…打开」「近年来」「随着…」开场），结尾有明确站队与可执行动作、无强行升华；\n"
         "3. 纯中文严格控制在 1800-2000 字（若偏长则精简冗余解释）；\n"
         "4. 原样保留所有 `[[IMG1]]`..`[[IMG12]]`、`[[COMIC]]`、`## `、`[[Y]]...[[/Y]]`、`[[O]]...[[/O]]`。\n"
         "返回严格 JSON：{\"title\": \"审校后正式标题\", \"article_md\": \"审校后完整markdown正文\", \"notes\": \"一句话审校说明\"}"
@@ -325,7 +334,8 @@ def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str
         return title, md_text, f"Step 07 降级保留 Step 06 版: {e}"
 
 
-def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None, title: str = "") -> tuple[str, str]:
+def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None, title: str = "",
+                        recent_titles: list[str] | None = None, style_idx: int = 0) -> tuple[str, str]:
     """执行 wechat-writer Step 05（去AI痕迹审校）→ Step 06（人工化润色与留白）→ Step 07（公众号发布审校）。"""
     if not _any_text_channel_ready():
         return (title or str(topic.get("event") or "")), md_text
@@ -418,7 +428,10 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
         logs.append(f"## Step 06｜标记校验未通过，保留上一版（{', '.join(used_models)}）\n")
 
     # Step 07: 公众号发布审校（独立优化标题、开头、结尾与字数/排版合规）
-    final_title, current, s7_note = run_publish_review(title or topic.get("event", ""), current, api_key)
+    final_title, current, s7_note = run_publish_review(
+        title or topic.get("event", ""), current, api_key,
+        recent_titles=recent_titles, style_idx=style_idx,
+    )
     logs.append(f"## Step 07｜公众号发布审校：{s7_note}\n")
     if log_path is not None:
         log_path.write_text("\n".join(logs), encoding="utf-8")

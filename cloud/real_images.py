@@ -1383,4 +1383,30 @@ def collect_12_real_images(
         }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+    # 8. 为「真实主角大图+醒目大字」封面挑选最佳高清横版主角图（优先未被正文占用的替补真图，其次正文最佳实拍横图）
+    hero_candidates = []
+    for is_bak, pool_list in ((True, backup_entries), (False, selected_entries)):
+        for it_h, vj_h in pool_list:
+            im_h = it_h.get("im")
+            if im_h is None:
+                continue
+            hw, hh = im_h.size
+            if hw < 640 or hh < 320 or hw / max(1, hh) < 1.15:
+                continue
+            sk_h = str(vj_h.get("scene_kind") or "scene_photo").lower()
+            pref = 3 if sk_h in ("scene_photo", "person_photo", "object_photo") else (1 if sk_h == "official_doc" else 0)
+            score_h = (10 if is_bak else 0) + pref * 4 + min(4, int(hw / 320)) - abs((hw / hh) - 1.78)
+            hero_candidates.append((score_h, is_bak, im_h, str(it_h["cand"].get("domain") or "")))
+    if hero_candidates:
+        hero_candidates.sort(key=lambda x: -x[0])
+        _, h_is_bak, h_im, h_dom = hero_candidates[0]
+        hero_out = art_dir / "imgs" / "raw" / "cover-hero-src.jpg"
+        hero_save = h_im.copy()
+        hero_save.thumbnail((1600, 1200), Image.Resampling.LANCZOS)
+        hero_save.save(hero_out, format="JPEG", quality=92)
+        (art_dir / "imgs" / "raw" / "cover-hero-meta.json").write_text(
+            json.dumps({"is_backup": h_is_bak, "domain": h_dom, "size": list(hero_save.size)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
     return image_map, len(picked)

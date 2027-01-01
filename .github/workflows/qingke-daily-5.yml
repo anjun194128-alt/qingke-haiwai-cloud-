@@ -1,4 +1,4 @@
-name: 倾刻海外每日5篇（云端定时+凌晨双保险）
+name: 倾刻海外每日精品3篇（云端定时+凌晨双保险）
 
 on:
   schedule:
@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       count:
-        description: '本次生成篇数（测试可填 1，正式默认 5）'
+        description: '本次生成篇数（测试可填 1，正式默认 3 篇精品不凑数）'
         required: false
-        default: '5'
+        default: '3'
       dry_run:
         description: '是否仅生成与门禁检查、不上传草稿箱'
         required: false
@@ -55,7 +55,7 @@ jobs:
           python - <<'PY'
           import datetime as dt, json, os, urllib.request
           out_path = os.environ["GITHUB_OUTPUT"]
-          target = int(os.environ.get("INPUT_COUNT") or "5")
+          target = int(os.environ.get("INPUT_COUNT") or "3")
           if os.environ.get("EVENT_NAME") == "schedule" and os.environ.get("EVENT_CRON") == "17 17 * * *":
               try:
                   base = (os.environ.get("WECHAT_1_API_BASE") or "https://wechat.aiworkskills.cn").rstrip("/")
@@ -116,7 +116,7 @@ jobs:
           WECHAT_1_APPSECRET: ${{ secrets.WECHAT_1_APPSECRET }}
           WECHAT_1_API_BASE: ${{ secrets.WECHAT_1_API_BASE || 'https://wechat.aiworkskills.cn' }}
         run: |
-          COUNT="${{ steps.check.outputs.count || '5' }}"
+          COUNT="${{ steps.check.outputs.count || '3' }}"
           DRY_FLAG=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             DRY_FLAG="--dry-run"

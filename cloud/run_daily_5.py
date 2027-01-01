@@ -602,6 +602,16 @@ def extract_json(raw: str) -> dict:
     raise ValueError(f"无法解析 JSON: {s[:300]}")
 
 
+HEADLINE_STYLES = [
+    "直陈述硬事实+核心数字（例：OpenAI 调整 API 计费，小团队调用成本降 34%）",
+    "反常识反差（例：AI 写码快了 4 倍，研发月度账单却多出 38%）",
+    "具体业务/工作场景（例：做跨境独立站的，下月要先改这条合规配置）",
+    "实测/对比结果（例：测完 5 款开源模型，最省钱的不是最大那款）",
+    "精准悬念提问（例：同样做机器人，为何只有这家先拿到复购单？）",
+]
+TITLE_CLICHE_WORDS = ("别被", "别跟风", "饭碗", "钱包", "韭菜", "冤大头", "算清这笔账", "这笔账", "宏大叙事")
+
+
 def select_topics(candidates: list[dict], history_titles: list[str], count: int, today_str: str) -> list[dict]:
     cand_text = "\n".join(
         f"- [{c['board']}] {c['title']} ({c['heat']}) URL: {c['url']}"
@@ -609,8 +619,10 @@ def select_topics(candidates: list[dict], history_titles: list[str], count: int,
     )
     hist_text = "\n".join(f"- {t}" for t in history_titles[-40:]) or "（暂无历史记录）"
     sys_p = (
-        "你是公众号「倾刻海外」主编，专注海外科技/AI 商业情报，核心定位是用海外正在发生的事提前告诉中国读者国内会怎么变。"
-        "严禁选国内八卦、刑案、灾难、国内企业负面舆情。只返回严格 JSON。"
+        "你是公众号「倾刻海外」主编，严格垂直于**海外一手科技/AI/芯片/创投/出海合规与产品拆解**。"
+        "优先从 Hacker News、TechCrunch、The Verge、Ars Technica、MIT Tech Review 选题。"
+        "严禁选纯国内娱乐/演唱会/辟谣/手机壳配件/国内车企公关稿（如小鹏/华为/淘宝/腾讯停服等，除非直接涉及海外封禁/海外诉讼/全球发布）。"
+        "严禁选八卦、刑案、灾难、国内企业负面舆情。只返回严格 JSON。"
     )
     usr_p = f"""今天是 {today_str}。请从以下实时热榜中选出 {count} 个**相互独立、不重复**的海外科技/AI 商业事件（避开历史已写题目）：
 
@@ -724,18 +736,20 @@ def _normalize_title_meta_a1(spec: dict) -> None:
     spec["title_candidates"] = cands
 
 
-def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback: str = "") -> dict:
+def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback: str = "", recent_titles: list[str] | None = None) -> dict:
     opening_guide = OPENING_STYLES[style_idx % len(OPENING_STYLES)]
+    hl_style = HEADLINE_STYLES[style_idx % len(HEADLINE_STYLES)]
+    recent_t_str = "；".join((recent_titles or [])[-5:]) or "（暂无）"
     sys_p = (
         "你是资深海外科技与商业一线观察者，为公众号「倾刻海外」撰写真人手写原创深度干货文章。"
-        "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」，严格遵守以下 8 条铁令：\n"
+        "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」和「营销号复读机标题」，严格遵守以下 8 条铁令：\n"
         "1. 【手写原创 + 手机短段排版 + AI 率严格 < 5%】每段总字数（含标点与数字）严格不超过 35 字（手机端 1–2 行一段），主体多写 22–34 字扎实细节单句段，每隔 3–4 段自然穿插 1 句 5–9 字口语短判断（句长变异系数 CV>=0.40，绝不连续 3 段写 <=12 字碎句）。\n"
         "2. 【零 AI 腔黑名单】严禁出现任何以下词句：翻译成人话、先把三件事讲清楚、先说结论、值得注意的是、不可否认、毋庸置疑、显而易见、不难发现、由此可见、综上所述、总而言之、归根结底、换句话说、换言之、一言以蔽之、某种程度上、从某种意义上、长远来看、拭目以待、双刃剑、不容小觑、前所未有、里程碑、赋能、闭环、抓手、底层逻辑、降维打击、护城河、这就是为什么、这意味着、这说明、让我们、深刻改变、重塑、重构、生态、范式、倒逼、赛道、痛点、破局；严禁「第一，…第二，…第三，…」「不是A，不是B，而是C」否定三连和对称警句。\n"
         "3. 【明确观点、零和稀泥】每个小标题下都要有自己的独立判断，全文自然融入 >=4 处明确立场句（可使用「按我看」「账算到这里」「坦白说」「我更倾向」「问题就在」「最该盯的是」「最实在的做法」「别指望」「直接给结论」等自然手写口吻），且**骑墙词必须为 0**（严禁：一方面、另一方面、有待观察、别急着信、两边都有道理、你觉得、你选哪个、别急着、长期并存、大致就是）。\n"
         "4. 【硬干货密度】不能只复述发布会或新闻！必须拆出至少 2 项硬干货：技术/产品底层到底改了什么机制、背后的商业账/成本结构怎么算、具体有哪些适用边界和坑、或者普通团队/个人能直接照抄的 3 步实操动作清单。\n"
-        f"5. 【反流水线开篇】{opening_guide}\n"
-        "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
-        "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 读者利益词（钱包/饭碗/账号/账单/隐私/手机/密码等皆可，**但不要每篇都写「你/你的+X」**）；标题前 8 个字必须让外行一眼认出主体和冲突（冷门英文项目名、论文名不得放开头，放后段或换成人话），单条控制在 16-26 个汉字；同一批 5 篇里「你的+X」句式最多 2 篇、问号收尾最多 1 篇，其余改用「具体主体+冲突/后果」「数字+动作」「场景+结果」开头；提供 16 条候选标题，每条以 `【式N】` 标注手法（N=1..9）、含 >=4 条普通人视角变体；`hook_techniques` 输出至少 2 个不同 `式N` 标签（如 `[\"式2\", \"式4\"]`）；两行封面钩子各 5-9 字、零标点、无难字，且不得与正式标题高度重复。\n"
+        f"5. 【反流水线开篇·禁清嗓子铺垫】{opening_guide} 严禁开头出现「作为一名…观察者」「当你…打开/坐在」「当…的大门被推开」「近年来」「随着…的发展」「在当今…」等 AI 套话，第一行直接抛具体数字、冲突现场或产品变化。\n"
+        "6. 【国内落点与读者相关性】开头 3 段内自然点出这件事对国内从业者/创业者/技术团队的具体影响（严禁机械堆砌「你的饭碗/你的钱包」焦虑词）；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
+        f"7. 【标题克制去套路 + 排版标记】正式标题严格 **16–26 个字**（绝不超过 28 字，防手机端截断），本篇指定句式为【{hl_style}】；标题前 8 个字必须让外行一眼认出主体和冲突（冷门英文项目名、论文名不得放开头）；**严禁**套用「别被/别跟风/饭碗/钱包/韭菜/冤大头/算清这笔账/这笔账」等焦虑套话，不要每篇都写「你/你的+X」，问号收尾每批最多 1 篇，避开近 5 篇已用句式（近 5 篇：{recent_t_str}）。纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。提供 16 条候选标题，每条以 `【式N】` 标注手法（N=1..9）；`hook_techniques` 输出至少 2 个不同 `式N` 标签（如 `[\"式2\", \"式4\"]`）；两行封面钩子各 5-8 字、零标点、无难字、具体有画面感，且不得与正式标题高度重复。\n"
         "8. 【段落级真相图配图铁令（最高优先，覆盖『沾边即可』）】`images` 中 12 个槽位必须逐一对应紧邻那段正文/那句话讲的那件事本身的真相画面或当场现场：写协议/合规/授权就搜协议原件、GDPR/CCPA条款、授权弹窗、设置界面、监管现场、数据表，绝不能拿同一台产品（如 PS5 主机/手柄）不同角度的实物照反复顶替；每格必须写清 `segment`（对应哪一段原文）、`proves`（证明哪一句）、`reader_want`（读者读到这句想亲眼看到什么）、`expect`（画面应出现的具体元素）、`subject_entity`（画面主体实体）、`is_direct_subject`（是否就是那一句说的东西本身）、`scene_kind`。同产品族 object_photo 不得超过 4 格，12 格至少覆盖 2 种 scene_kind；取不到本体时写『暂无现场画面』并由门禁淘汰本篇，严禁泛关联补位凑满 12 格。\n"
         f"{PROMPT_ENHANCER_RULES}\n"
         "只输出严格合法且完整闭合的 JSON 对象，不要 markdown 代码块、不要任何解释文字，务必确保字符串与括号全部闭合。"
@@ -932,19 +946,28 @@ def build_comic_with_captions(base_img: Path, out_img: Path, captions: list[str]
 
 
 def generate_cover(article_dir: Path, spec: dict, issue_idx: int = 1) -> Path:
-    """2026-12-25 终版高端标题封面海报（确定性 Noto Sans CJK 900，零错字零裁字，1536x654 → 900x383）。"""
+    """2027-01-01 封面升级双轨制：「真实主角大图 + 醒目大字」高点击率封面（无合适横图时优雅降级暗调海报）。"""
     import poster_cover
 
-    line1 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line1") or ""))[:15]
-    line2 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line2") or ""))[:15]
+    line1 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line1") or ""))[:12]
+    line2 = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get("cover_hook_line2") or ""))[:12]
     raw_dir = article_dir / "imgs" / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
+    hero_src = raw_dir / "cover-hero-src.jpg"
+    hero_meta_p = raw_dir / "cover-hero-meta.json"
+    hero_meta: dict = {}
+    if hero_meta_p.is_file():
+        try:
+            hero_meta = json.loads(hero_meta_p.read_text(encoding="utf-8")) or {}
+        except Exception:
+            hero_meta = {}
     poster_im, info = poster_cover.render_poster_cover(
         line1=line1,
         line2=line2,
         account=1,
         issue_idx=issue_idx,
         topic=str(spec.get("title") or ""),
+        bg_image_path=hero_src if hero_src.is_file() else None,
     )
     raw_cover = raw_dir / "cover-poster-1536x654.png"
     poster_im.save(raw_cover, format="PNG")
@@ -955,10 +978,11 @@ def generate_cover(article_dir: Path, spec: dict, issue_idx: int = 1) -> Path:
     (article_dir / "imgs" / "final").mkdir(parents=True, exist_ok=True)
     shutil.copy2(final_cover, article_dir / "imgs" / "final" / "cover.jpg")
     (article_dir / "cover-verify.md").write_text(
-        f"# 封面核验留痕\n- 通道：poster-system-20261225（确定性 Noto Sans CJK 900 海报封面，1536x654 → 900x383 零裁窗）\n"
+        f"# 封面核验留痕\n- 通道：{info['style']}（1536x654 → 900x383 零裁窗）\n"
+        f"- 真实主角底图：`{info.get('bg_photo_used')}`（替补独立图：`{hero_meta.get('is_backup', False)}`，来源：`{hero_meta.get('domain', '')}`）\n"
         f"- 钩子第一行：`{info['line1']}`\n- 钩子第二行：`{info['line2']}`\n"
         f"- 字号：{info['font_size']} / 主题色：{info['accent']} / 栏目：{info['kicker']}\n"
-        f"- 防裁字与居中像素校验：`{info['pixel_check']}`\n",
+        f"- 防裁字与对比度像素校验：`{info['pixel_check']}`\n",
         encoding="utf-8",
     )
     return final_cover
@@ -1210,6 +1234,20 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
                 and tokens[cut][1].isascii() and tokens[cut][1].isalnum()
             ):
                 cut -= 1
+            # 尽量避免把中文双字常用词（如「超越」「将超/越」）劈成两半：优先切在助词/连词/标点/空格之后
+            if cut < n_tok and tokens[cut - 1][0] == "ch" and tokens[cut][0] == "ch":
+                if "\u4e00" <= tokens[cut - 1][1] <= "\u9fff" and "\u4e00" <= tokens[cut][1] <= "\u9fff":
+                    _safe_after = set("的了着过和与及或是在就也都把被给让向从到为")
+                    _bad_after = set("将已正不没很更最超反无再某该这那其所每")
+                    found_b = -1
+                    for back in range(cut, max(idx + 12, cut - 7), -1):
+                        if tokens[back - 1][0] == "ch" and tokens[back - 1][1] in _safe_after:
+                            found_b = back
+                            break
+                    if found_b > idx:
+                        cut = found_b
+                    elif tokens[cut - 1][1] in _bad_after and cut - 1 > idx + 10:
+                        cut -= 1
             need_period = True
 
         seg_toks = tokens[idx:cut]
@@ -1451,7 +1489,7 @@ def _ensure_emphasis_counts_a1(md: str, min_y: int = 10, min_o: int = 12) -> str
     return "\n".join(lines)
 
 
-def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str], style_idx: int = 0) -> tuple[Path, dict, dict]:
+def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashes: set[str], style_idx: int = 0, recent_titles: list[str] | None = None) -> tuple[Path, dict, dict]:
     slug = re.sub(r"[^a-z0-9\-]", "", topic["slug"].lower())
     if not slug.startswith(today_str):
         slug = f"{today_str}-{slug}"
@@ -1466,7 +1504,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     spec: dict = {}
     for attempt in range(1, 4):
         # Step 04：生成自然初稿
-        spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback)
+        spec = draft_article_spec(topic, today_str, style_idx=style_idx, feedback=feedback, recent_titles=recent_titles)
         # Step 05-07：去AI痕迹审校 → 人工化润色与留白 → 公众号发布审校（标题/开头/结尾/字数）
         new_title, new_md = run_five_stage_deai(
             spec["article_md"],
@@ -1474,6 +1512,8 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             api_key=api_key,
             log_path=art_dir / f"humanizer-log-r{attempt}.md",
             title=spec["title"],
+            recent_titles=recent_titles,
+            style_idx=style_idx,
         )
         new_md = _normalize_paragraphs_35_a1(_calibrate_length_a1(_clean_ai_slop_a1(new_md), topic), 35)
         spec["title"] = new_title
@@ -1687,6 +1727,20 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         g_errs.append(f"bad_punct({len(_a1_bp)}处,{_a1_bp[:3]})")
     if "\\n" in _body_html_a1 or re.search(r"<p\b[^>]*>[^<]*##\s+", _body_html_a1):
         g_errs.append("raw_markdown_or_literal_newline_in_html")
+    # 7) 标题长度与焦虑套话复读机门禁（防「别被/饭碗/钱包/算清这笔账」连续霸屏 + 手机端标题截断）
+    _t_now = str(spec.get("title") or "").strip()
+    if len(_t_now) > 30:
+        g_errs.append(f"title_too_long({len(_t_now)}>30)")
+    _t_cliches = [w for w in TITLE_CLICHE_WORDS if w in _t_now]
+    _recent_cliche_n = sum(1 for rt in (recent_titles or [])[-5:] if any(w in str(rt) for w in TITLE_CLICHE_WORDS))
+    if len(_t_cliches) >= 2 or (_t_cliches and _recent_cliche_n >= 1):
+        g_errs.append(f"title_cliche_fatigue(hits={_t_cliches},recent={_recent_cliche_n})")
+    # 8) 开头清嗓子 AI 铺垫拦截（提醒但不误杀好稿，写入日志并检查）
+    _first_p_m = re.search(r'<p style="margin:20px 0;[^"]*">(.*?)</p>', _body_html_a1, re.S)
+    if _first_p_m:
+        _fp_txt = _html_lib.unescape(re.sub(r"<[^>]+>", "", _first_p_m.group(1))).strip()
+        if re.match(r"^(?:作为一名|随着.{2,12}的发展|近年来|在当今|当你.{1,10}(?:打开|坐在|在工位))", _fp_txt):
+            g_errs.append(f"ai_throat_clearing_opening({_fp_txt[:18]})")
 
     if g_errs:
         print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)
@@ -1697,7 +1751,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--count", type=int, default=5)
+    ap.add_argument("--count", type=int, default=3)
     ap.add_argument("--dry-run", action="store_true", help="只生成本地成品并跑门禁，不上传公众号草稿箱")
     ap.add_argument("--topics-file", type=str, default="", help="可选：定向重做选题JSON路径")
     args = ap.parse_args()
@@ -1733,7 +1787,7 @@ def main() -> int:
         if len(passed_list) >= args.count:
             break
         try:
-            art_dir, spec, status = process_one_article(batch_dir, t, today_str, used_hashes, style_idx=idx)
+            art_dir, spec, status = process_one_article(batch_dir, t, today_str, used_hashes, style_idx=idx, recent_titles=hist_titles[-8:])
         except Exception as e:
             print(f"[ARTICLE-ERR] {t.get('slug')}: {e}", flush=True)
             failed_list.append((str(t.get("slug")), str(e)))
