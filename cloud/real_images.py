@@ -1107,7 +1107,7 @@ def collect_12_real_images(
             "6. AI 生成插画/3D塑料渲染假图，一律淘汰！\n\n"
             "输出严格 JSON：\n"
             '{"picks":[{"id":1,"scene_kind":"scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo",'
-            '"subject_entity":"具体公司/产品/人物/主体名",'
+            '"subject_entity":"具体到子主体或画面对象（如：机器人拧螺栓手部特写、官方协议条款截图、创始人演讲照、评测数据表；禁止所有格子统一只填一个裸品牌名）",'
             '"actual":"15-36字具体描述你在该格亲眼看到的画面细节",'
             '"caption":"18-36字客观中文图注（不含来源、末尾不加句号、禁补位/氛围/AI生成）",'
             '"is_english_text_heavy":false,'
@@ -1162,7 +1162,7 @@ def collect_12_real_images(
     fam_obj_cnt: collections.Counter = collections.Counter()
     fam_all_cnt: collections.Counter = collections.Counter()
     max_fam_object = 4
-    max_fam_all = max(4, int(want * 0.42))
+    max_fam_all = max(5, int(want * 0.50))
     for pass_limit in (1, 2):
         for item, pk in approved_pool:
             if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 28 for x in used_dh_local):
