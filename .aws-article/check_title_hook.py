@@ -52,7 +52,8 @@ CJK_EQ = re.compile(r"[\u4e00-\u9fff0-9A-Za-z%.]")
 BENEFIT_PAT = re.compile(
     r"(你|你们|手机|钱包|工资|饭碗|失业|副业|账号|密码|隐私|个人数据|账单|存款"
     r"|话费|网费|快递|外卖|会员|免费|涨价|降价|白嫖|薅|到手|赶紧|别删|别再"
-    r"|快去|小心|注意|身边|爸妈|孩子|打工人|普通人|工作)"
+    r"|快去|小心|注意|身边|爸妈|孩子|打工人|普通人|工作"
+    r"|老板|创业|开发|工程师|用户|消费者|卖家|企业|团队|工厂|成本|开源|封禁|罚款|裁员|省钱|买单|避坑|怎么选|该不该|实测|真相)"
 )
 
 
@@ -179,7 +180,10 @@ def main() -> int:
     if not bdir.exists():
         print(f"[FAIL] 批次目录不存在: {batch}")
         return 1
-    arts = sorted(p for p in bdir.iterdir() if p.is_dir() and (p / "article.yaml").exists())
+    if (bdir / "article.yaml").exists():
+        arts = [bdir]
+    else:
+        arts = sorted(p for p in bdir.iterdir() if p.is_dir() and (p / "article.yaml").exists())
     if not arts:
         print(f"[FAIL] 批次 {batch} 下没有任何含 article.yaml 的文章目录")
         return 1

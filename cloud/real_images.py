@@ -1236,23 +1236,48 @@ def collect_12_real_images(
                 g.add(en)
             return g
 
-        rem = list(selected_entries)
+        # 全局贪心一对一二分匹配：绝不因为中间某 1 个槽位词面重合为 0 就提前 break 丢弃其余全部槽位！
+        n_sp = min(len(spec_imgs), len(selected_entries))
+        sp_grams = [
+            _grams(
+                f"{sp_i.get('search_query', '')} {sp_i.get('proves', '')} {sp_i.get('segment', '')} {sp_i.get('expect', '')}"
+                if isinstance(sp_i, dict) else ""
+            )
+            for sp_i in spec_imgs[:n_sp]
+        ]
+        im_grams = [
+            _grams(f"{vj_c.get('subject_entity', '')} {vj_c.get('actual', '')} {vj_c.get('caption', '')} {it_c['cand'].get('title', '')}")
+            for it_c, vj_c in selected_entries
+        ]
+        pairs = []
+        for si in range(n_sp):
+            if not sp_grams[si]:
+                continue
+            for ii in range(len(selected_entries)):
+                sc = len(sp_grams[si] & im_grams[ii])
+                if sc > 0:
+                    pairs.append((sc, si, ii))
+        pairs.sort(key=lambda x: (-x[0], x[1], x[2]))
+        used_sp: set[int] = set()
+        used_ii: set[int] = set()
+        matched_rows: dict[int, tuple[dict, dict, int, int]] = {}
+        for sc, si, ii in pairs:
+            if si in used_sp or ii in used_ii:
+                continue
+            used_sp.add(si)
+            used_ii.add(ii)
+            matched_rows[si] = (selected_entries[ii][0], selected_entries[ii][1], si, sc)
+        # 按槽位顺序输出已配对槽位；未匹配到正重合槽位的图如实标 matched_spec_idx=-1, semantic_overlap=0 供门禁核查
+        unmatched_ii = [ii for ii in range(len(selected_entries)) if ii not in used_ii]
+        rem_sp = [si for si in range(len(selected_entries)) if si not in used_sp]
         for si in range(len(selected_entries)):
-            sp_i = spec_imgs[si] if si < len(spec_imgs) and isinstance(spec_imgs[si], dict) else {}
-            sg = _grams(f"{sp_i.get('search_query', '')} {sp_i.get('proves', '')} {sp_i.get('segment', '')} {sp_i.get('expect', '')}")
-            best_k, best_sc = 0, -1
-            for k, (it_c, vj_c) in enumerate(rem):
-                ig = _grams(f"{vj_c.get('subject_entity', '')} {vj_c.get('actual', '')} {vj_c.get('caption', '')} {it_c['cand'].get('title', '')}")
-                sc = len(sg & ig)
-                if sc > best_sc:
-                    best_sc, best_k = sc, k
-            if best_sc <= 0:
-                # 零语义重合时不再强行伪造配对，如实记录 matched_spec_idx=-1 供门禁核查
-                for r_it, r_vj in rem:
-                    aligned_meta.append((r_it, r_vj, -1, 0))
-                break
-            chosen_it, chosen_vj = rem.pop(best_k)
-            aligned_meta.append((chosen_it, chosen_vj, si if si < len(spec_imgs) else -1, best_sc))
+            if si in matched_rows:
+                aligned_meta.append(matched_rows[si])
+            elif unmatched_ii:
+                ii = unmatched_ii.pop(0)
+                aligned_meta.append((selected_entries[ii][0], selected_entries[ii][1], -1, 0))
+        for ii in unmatched_ii:
+            aligned_meta.append((selected_entries[ii][0], selected_entries[ii][1], -1, 0))
     else:
         for si, (it_c, vj_c) in enumerate(selected_entries):
             aligned_meta.append((it_c, vj_c, si if si < len(spec_imgs) else -1, -1))
