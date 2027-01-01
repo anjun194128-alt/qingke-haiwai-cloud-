@@ -697,6 +697,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
         f"5. 【反流水线开篇】{opening_guide}\n"
         "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
         "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
+        "8. 【段落级真相图配图铁令（最高优先，覆盖『沾边即可』）】`images` 中 12 个槽位必须逐一对应紧邻那段正文/那句话讲的那件事本身的真相画面或当场现场：写协议/合规/授权就搜协议原件、GDPR/CCPA条款、授权弹窗、设置界面、监管现场、数据表，绝不能拿同一台产品（如 PS5 主机/手柄）不同角度的实物照反复顶替；每格必须写清 `segment`（对应哪一段原文）、`proves`（证明哪一句）、`reader_want`（读者读到这句想亲眼看到什么）、`expect`（画面应出现的具体元素）、`subject_entity`（画面主体实体）、`is_direct_subject`（是否就是那一句说的东西本身）、`scene_kind`。同产品族 object_photo 不得超过 4 格，12 格至少覆盖 2 种 scene_kind；取不到本体时写『暂无现场画面』并由门禁淘汰本篇，严禁泛关联补位凑满 12 格。\n"
         f"{PROMPT_ENHANCER_RULES}\n"
         "只输出严格合法且完整闭合的 JSON 对象，不要 markdown 代码块、不要任何解释文字，务必确保字符串与括号全部闭合。"
     )
@@ -718,9 +719,13 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
   "images": [
     {{
       "slot": "IMG1",
-      "search_query": "带主题实体锚点的英文检索词（用于 Wikimedia Commons 真实照片检索）",
-      "caption": "看完图后对应正文哪一句的中文图注",
-      "subject_entity": "具体实体名",
+      "segment": "该图紧邻那一段正文的原文摘录（每格必须不同，不得全填事件名）",
+      "proves": "这张图直接证明正文哪一句具体事实",
+      "reader_want": "读者读到这一句最想亲眼看到的具体画面",
+      "expect": "画面中必须出现的具体元素/文字/状态",
+      "search_query": "带该句主语实体锚点的中英文检索词（用于全网真实照片检索，禁裸通用词）",
+      "subject_entity": "画面里拍的具体实体名（必须是那一句的主语或宾语本身）",
+      "is_direct_subject": true,
       "scene_kind": "scene_photo|object_photo|official_doc|data_chart|state_ui|person_photo"
     }}
   ],
@@ -1488,6 +1493,10 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     rc_dup, out_dup = run_gate(AWS_DIR / "check_image_dup_quality.py", art_dir)
     if rc_dup != 0:
         g_errs.append(f"dup_quality(rc={rc_dup}):{out_dup[-180:]}")
+    # 2b) 段落级真相图契约硬门禁（禁同产品族实物照凑数、禁回填假 segment）
+    rc_contract, out_contract = run_gate(AWS_DIR / "check_cloud_image_contract.py", art_dir)
+    if rc_contract != 0:
+        g_errs.append(f"image_contract(rc={rc_contract}):{out_contract[-260:]}")
     # 3) 账号隔离
     rc_iso, out_iso = check_account_isolation_cloud(art_dir)
     if rc_iso != 0:

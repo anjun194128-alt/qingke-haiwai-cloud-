@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -880,6 +881,10 @@ def collect_12_real_images(
     if not subject_terms:
         subject_terms = [event[:12]]
     anchor0 = subject_terms[0]
+    aws_dir = str(repo_root / ".aws-article")
+    if aws_dir not in sys.path:
+        sys.path.insert(0, aws_dir)
+    import check_cloud_image_contract as contract
 
     kw_list = _extract_strict_kws(subject_terms, event)
     core_anchors = [k for k in subject_terms if len(k) >= 2 and k.lower() not in GENERIC_STOP_KWS][:4] or kw_list[:3]
@@ -1062,21 +1067,36 @@ def collect_12_real_images(
             f"#{i + 1:02d} [{it['cand']['domain']}] {(it['cand'].get('title') or it['cand'].get('alt') or '')[:64]}"
             for i, it in enumerate(sheet_items)
         )
+        slot_lines = []
+        for si, sp_i in enumerate((spec.get("images") or [])[:12], 1):
+            if not isinstance(sp_i, dict):
+                continue
+            need = " ".join(str(sp_i.get(k) or "").strip() for k in ("segment", "proves", "expect", "reader_want"))[:120]
+            if need:
+                slot_lines.append(f"IMG{si} 需证明：{need}")
+        slot_manifest = "\n".join(slot_lines) or "（本篇未给出段落级槽位需求，按下方铁令从严筛选）"
         sheet_prompt = (
             f"文章主题：{event}\n本篇核心主角：{terms_str}\n\n"
             f"这是一张包含 {len(sheet_items)} 张候选图的编号拼表（每格顶部印有 #01~#{len(sheet_items):02d} 和来源域名）。\n"
             f"每格原网页标题清单：\n{manifest}\n\n"
-            "【审图原则（严打废图 + 不误杀合格真图）】：每篇需要凑齐 12 张清晰真实图，请从本拼表 20 格里**选出所有合格真图（通常 6–12 张）**，绝不放行废图也不要因为太保守而只选 1–2 张！\n"
-            "请逐格肉眼核验，凡画面清晰、无水印、与本篇主角/公司/产品/技术场景/数据/行业现场直接相关的真实照片、产品图、界面截图或数据图表，请全部选入 picks：\n"
+            f"12 个正文槽位各自要证明的那一句正文（段落级真相图契约）：\n{slot_manifest}\n\n"
+            "【最高优先：段落级真相图/现场图铁令（覆盖一切『主题沾边即可』）】\n"
+            "每一张入正文的图，必须展示它紧邻那段正文/那句话讲的『那件事本身』的真相画面或当场现场；\n"
+            "把图注盖住单独看画面，读者必须能一眼认出它直接证明上面某一条 IMG 槽位的具体事实。\n"
+            "例如文章讲『隐私协议/数据授权/合规/监管/弹窗/删除接口』，必须选协议原件、GDPR/CCPA条款、授权弹窗、设置界面、监管现场、数据表，\n"
+            "绝不能拿同一台 PS5 主机/手柄的 11 张不同角度产品照反复顶替！\n"
+            "【选入原则：宁缺毋滥，严禁为凑满 12 格放宽标准】只选能直接证明上述某条槽位具体事实的图；"
+            "同一产品族（如 PS5 Slim/Pro/数字版/光驱版）的 object_photo 最多选 2 张，全篇实物产品照不得超过 4 张。\n"
+            "若本拼表找不到合格本体图，picks 返回空列表即可（本篇会被门禁淘汰，绝不许拿泛关联产品照补位）。\n"
             "【唯一允许的 6 类本体证据图（scene_kind）】\n"
-            "- scene_photo：与本事件直接对应的发布会/展会/实验室/现场实拍；\n"
-            "- object_photo：本篇主角产品/硬件/设备的清晰实物照片（严禁旧型号/同品牌无关商品串台）；\n"
-            "- official_doc：官方公告、论文图表原件、官方发布主视觉；\n"
-            "- data_chart：与本事件直接对应的真实数据曲线、评测柱状图、市场统计表；\n"
-            "- state_ui：本篇主角软件/AI模型/平台的实际运行界面与功能截图；\n"
-            "- person_photo：本篇核心当事人/创始人/高管的真实照片。\n"
+            "- scene_photo：与本事件/该句直接对应的发布会/展会/实验室/现场实拍；\n"
+            "- object_photo：该句主语所指的具体产品/硬件实物照片（严禁拿同品牌其他型号/无关角度凑数）；\n"
+            "- official_doc：官方公告、协议条款、论文图表原件、官方发布主视觉；\n"
+            "- data_chart：与该句直接对应的真实数据曲线、评测柱状图、市场统计表；\n"
+            "- state_ui：该句描述的具体界面状态（授权开关/弹窗/报错页/设置项）与功能截图；\n"
+            "- person_photo：该句点名的当事人/创始人/高管的真实照片。\n"
             "【以下 6 类必须一票否决（绝对不可选进 picks）】\n"
-            "1. 跑题或同品牌错产品：画面拍的不是本文讲的具体产品/事件、无关影视剧照、无关动物/风景/卡车/食物、或同品牌的其他商品，一律淘汰！\n"
+            "1. 跑题、同品牌错产品，或与该句主语不同一的泛关联物件（写隐私协议配主机产品照一律淘汰）！\n"
             "2. 泛关联氛围图：通用机房机柜、空办公室、写字楼外观、抽象蓝光AI概念图、通用敲键盘/背影图，一律淘汰！\n"
             "3. 视频封面与营销图：画面盖着硕大黄白大字的视频封面图、电商价格促销海报、二维码、App导流图、奇形抠图/拼图，一律淘汰！\n"
             "4. 任何角落水印或台标：只要画面四角或边缘带任何平台水印或台标（Getty/Alamy/Shutterstock/视觉中国/摄图/雪球/知乎/CSDN/微博/chiphell/gsmarena/IT之家/南方+/中新网/CCTV/央视网），一律淘汰！\n"
@@ -1136,6 +1156,10 @@ def collect_12_real_images(
     sel_page: dict[str, int] = {}
     used_md5_local: set[str] = set()
     used_dh_local: list[int] = []
+    fam_obj_cnt: collections.Counter = collections.Counter()
+    fam_all_cnt: collections.Counter = collections.Counter()
+    max_fam_object = 4
+    max_fam_all = max(4, int(want * contract.MAX_SAME_ENTITY_RATIO))
     for pass_limit in (1, 2):
         for item, pk in approved_pool:
             if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 28 for x in used_dh_local):
@@ -1144,11 +1168,21 @@ def collect_12_real_images(
             pg_u = str(item["cand"].get("page") or "")
             if sel_dom.get(dom, 0) >= pass_limit or (pg_u and sel_page.get(pg_u, 0) >= 2):
                 continue
+            # 段落级配图铁令：禁止同一产品族实物照或单一实体反复占格凑满 12 格
+            fam = contract._family_key(str(pk.get("subject_entity") or pk.get("actual") or ""))
+            sk_pk = str(pk.get("scene_kind") or "scene_photo")
+            if sk_pk == "object_photo" and fam_obj_cnt[fam] >= max_fam_object:
+                continue
+            if fam_all_cnt[fam] >= max_fam_all:
+                continue
             if pg_u:
                 sel_page[pg_u] = sel_page.get(pg_u, 0) + 1
             used_md5_local.add(item["md5"])
             used_dh_local.append(item["dh"])
             sel_dom[dom] = sel_dom.get(dom, 0) + 1
+            if sk_pk == "object_photo":
+                fam_obj_cnt[fam] += 1
+            fam_all_cnt[fam] += 1
             if len(selected_entries) < want:
                 selected_entries.append((item, pk))
             else:
@@ -1209,6 +1243,10 @@ def collect_12_real_images(
                 sc = len(sg & ig)
                 if sc > best_sc:
                     best_sc, best_k = sc, k
+            if best_sc <= 0:
+                # 零语义重合时不做强行安插，宁可让后续契约门禁判定不合格，也不把无关图塞进槽位
+                aligned.extend(rem)
+                break
             aligned.append(rem.pop(best_k))
         selected_entries = aligned
 
@@ -1286,23 +1324,28 @@ def collect_12_real_images(
             "real": True,
             "watermark": "none",
         }
+        sp_i = {}
+        spec_imgs_for_plan = spec.get("images") or []
+        if 0 <= slot_idx - 1 < len(spec_imgs_for_plan) and isinstance(spec_imgs_for_plan[slot_idx - 1], dict):
+            sp_i = spec_imgs_for_plan[slot_idx - 1]
+        seg_text = str(sp_i.get("segment") or sp_i.get("proves") or "").strip()
         plan_imgs.append({
             "id": slot,
-            "segment": event,
-            "reader_want": f"亲眼看到{item['subject_entity']}的{SCENE_KIND_TO_ENTITY_TYPE.get(item['scene_kind'], '现场实据')}",
-            "proves": f"证明{item['subject_entity']}相关事实：{item['actual'][:24]}",
-            "expect": item["actual"][:28],
+            "segment": seg_text or f"槽位{slot}待人工核对段落",
+            "reader_want": str(sp_i.get("reader_want") or f"亲眼看到{item['subject_entity']}的{SCENE_KIND_TO_ENTITY_TYPE.get(item['scene_kind'], '现场实据')}"),
+            "proves": str(sp_i.get("proves") or f"证明{item['subject_entity']}相关事实：{item['actual'][:24]}"),
+            "expect": str(sp_i.get("expect") or item["actual"][:28]),
             "subject_entity": item["subject_entity"],
-            "is_direct_subject": True,
+            "is_direct_subject": bool(sp_i.get("is_direct_subject", False)),
             "scene_kind": item["scene_kind"],
         })
         audit_imgs[slot] = {
-            "body_claim": f"证明{item['subject_entity']}相关论述",
+            "body_claim": seg_text or f"对应槽位{slot}的具体正文事实",
             "caption": item["caption"],
             "actual": item["actual"],
             "entity_type": SCENE_KIND_TO_ENTITY_TYPE.get(item["scene_kind"], "现场实拍"),
-            "match": True,
-            "problems": [],
+            "match": bool(seg_text),
+            "problems": [] if seg_text else ["未找到段落级槽位契约，需人工复核是否为本体图"],
         }
 
     (art_dir / "image-map.json").write_text(json.dumps(image_map, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1312,7 +1355,12 @@ def collect_12_real_images(
         encoding="utf-8",
     )
     (art_dir / "visual-audit.json").write_text(
-        json.dumps({"slug": art_dir.name, "rounds": [{"round": 1, "fails": 0, "pass": True}], "images": audit_imgs}, ensure_ascii=False, indent=2),
+        json.dumps({
+            "slug": art_dir.name,
+            "source": "contact_sheet_vision_2round + check_cloud_image_contract",
+            "rounds": [{"round": 1, "source": "编号拼表视觉初选", "fails": "见单格 problems"}, {"round": 2, "source": "成品拼表BR-ZOOM复核", "fails": "见单格 problems"}],
+            "images": audit_imgs,
+        }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return image_map, len(picked)
