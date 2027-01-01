@@ -33,7 +33,14 @@ from pathlib import Path
 import yaml
 from PIL import Image, ImageDraw, ImageFont
 
-from deai_pipeline import PROMPT_ENHANCER_RULES, build_viewpoint_outline, run_five_stage_deai
+from deai_pipeline import (
+    PROMPT_ENHANCER_RULES,
+    _is_audit_table_leak,
+    _sanitize_llm_prose,
+    _strip_foreign_garbage,
+    build_viewpoint_outline,
+    run_five_stage_deai,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AWS_DIR = REPO_ROOT / ".aws-article"
@@ -929,7 +936,13 @@ def run_gate(script: Path, target: Path) -> tuple[int, str]:
     if not script.exists():
         return 0, f"[SKIP] {script.name} 不存在"
     p = subprocess.run([sys.executable, str(script), str(target)], capture_output=True, text=True)
-    return p.returncode, (p.stdout + "\n" + p.stderr).strip()
+    stdout = (p.stdout or "").strip()
+    stderr = (p.stderr or "").strip()
+    # 过滤 Pillow DeprecationWarning 等噪音，确保真实门禁原因排在最前不被 [-180:] 截掉
+    if stdout and stderr:
+        stderr_clean = "\n".join(ln for ln in stderr.splitlines() if "DeprecationWarning" not in ln and "get_flattened_data" not in ln).strip()
+        return p.returncode, (stdout + ("\n" + stderr_clean if stderr_clean else "")).strip()
+    return p.returncode, (stdout or stderr).strip()
 
 
 def _clean_ai_slop_a1(text: str) -> str:
@@ -972,7 +985,11 @@ def _calibrate_length_a1(md: str, topic: dict) -> str:
                 f"【已有文章末尾参考（承接但不重复）】\n{cur[-700:]}"
             )
             try:
-                extra = _clean_ai_slop_a1(call_llm(sys_p, usr_p, expect_json=False, temperature=0.75).strip())
+                raw_extra = call_llm(sys_p, usr_p, expect_json=False, temperature=0.75).strip()
+                if _is_audit_table_leak(raw_extra):
+                    print("[LEN-EXPAND-LEAK-GUARD] 补字输出含审校表/元指令泄漏，已丢弃", flush=True)
+                    break
+                extra = _clean_ai_slop_a1(_sanitize_llm_prose(raw_extra))
                 extra = re.sub(r"^#+\s+.*$", "", extra, flags=re.M).strip()
                 if _cjk(extra) >= 60:
                     if "[[COMIC]]" in cur:
@@ -1030,7 +1047,11 @@ def _boost_cv_a1(md: str, topic: dict) -> str:
     )
     usr_p = f"主题：{topic.get('event', '')}\n\n待拉大句长反差的正文：\n{md}"
     try:
-        out = _clean_ai_slop_a1(call_llm(sys_p, usr_p, expect_json=False, temperature=0.65).strip())
+        raw_out = call_llm(sys_p, usr_p, expect_json=False, temperature=0.65).strip()
+        if _is_audit_table_leak(raw_out):
+            print("[A1-CV-BOOST-LEAK-GUARD] 拉差输出含审校表/元指令泄漏，已丢弃", flush=True)
+            return md
+        out = _clean_ai_slop_a1(_sanitize_llm_prose(raw_out))
         if len(re.findall(r"[\u4e00-\u9fff]", out)) >= 1500:
             return _calibrate_length_a1(out, topic)
     except Exception as e:
@@ -1103,11 +1124,14 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
             chunks.append(part.strip())
             break
 
-        # 扫描到 max_chars-1（留 1 位给必要时补的句号），寻找最佳自然断点
+        # 扫描到 max_chars-1（留 1 位给必要时补的句号），寻找最佳自然断点（严禁在《…》/（…）/冒号后腰斩）
         vis = 0
         best_sent = -1
         best_clause = -1
+        best_clause_out = -1
         best_hard = idx + 1
+        book_depth = 0
+        paren_depth = 0
         j = idx
         while j < n_tok:
             k, v = tokens[j]
@@ -1116,9 +1140,20 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
                 break
             vis += dv
             if k == "ch":
-                if v in "。！？!?" and vis >= 8:
+                if v == "《":
+                    book_depth += 1
+                elif v == "》":
+                    book_depth = max(0, book_depth - 1)
+                elif v in "（(":
+                    paren_depth += 1
+                elif v in "）)":
+                    paren_depth = max(0, paren_depth - 1)
+                in_pair = (book_depth > 0 or paren_depth > 0)
+                if v in "。！？!?" and vis >= 8 and not in_pair:
                     best_sent = j + 1
-                elif v in "，；：,;、" and vis >= 14 and vis <= max_chars - 1:
+                elif v in "，；,;、" and vis >= 14 and vis <= max_chars - 1:
+                    if not in_pair:
+                        best_clause_out = j + 1
                     best_clause = j + 1
             if vis <= max_chars - 1:
                 best_hard = j + 1
@@ -1127,6 +1162,9 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
         if best_sent > idx:
             cut = best_sent
             need_period = False
+        elif best_clause_out > idx:
+            cut = best_clause_out
+            need_period = True
         elif best_clause > idx:
             cut = best_clause
             need_period = True
@@ -1151,13 +1189,15 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
                     open_tag = None if m_t.group(1) == "/" else m_t.group(2).upper()
         body_seg = "".join(v for _, v in seg_toks).strip()
         if need_period:
-            # 去掉末尾逗号/顿号后补句号（若末尾刚好是闭合标签，把句号补在闭合前或外侧）
-            body_seg = re.sub(r"[，、；,;]+(\[\[/[OYoy]\]\])?$", lambda mm: mm.group(1) or "", body_seg)
+            # 去掉末尾逗号/顿号/分号/冒号后再决定是否补句号，彻底杜绝「：。」「，。」bug 文字
+            body_seg = re.sub(r"[，、；：,:;]+(\[\[/[OYoy]\]\])?$", lambda mm: mm.group(1) or "", body_seg)
         suffix = f"[[/{open_tag}]]" if open_tag else ""
         piece = (prefix + body_seg + suffix).strip()
         # 清理空标记对
         piece = re.sub(r"\[\[([OY])\]\]\[\[/\1\]\]", "", piece)
-        if need_period and piece and not re.search(r"[。！？!?](\[\[/[OY]\]\])?$", piece) and _vis_len_a1(piece) < max_chars:
+        plain_tail_src = re.sub(r"\[\[/[OYoy]\]\]$", "", piece).rstrip()
+        bad_tail_no_period = plain_tail_src.endswith(("：", ":", "（", "(", "「", "『", "“", '"', "《"))
+        if need_period and piece and not bad_tail_no_period and not re.search(r"[。！？!?](\[\[/[OY]\]\])?$", piece) and _vis_len_a1(piece) < max_chars:
             piece += "。"
         if _vis_len_a1(piece) > 0:
             chunks.append(piece)
@@ -1174,7 +1214,11 @@ def _split_one_para_35_a1(line: str, max_chars: int = 35) -> list[str]:
 
 
 def _normalize_paragraphs_35_a1(md: str, max_chars: int = 35) -> str:
-    """2026-12-28 手机短段排版铁律：每段可见总字数严格 <=35 字，并消除连续 >=3 段 <=12 字碎句。"""
+    """2026-12-28 手机短段排版铁律：还原模型双转义 \\n、清理异语乱码与畸形标点，每段严格 <=35 字，消除连续 >=3 段 <=12 字碎句。"""
+    md = md.replace("\\r\\n", "\n").replace("\\n", "\n")
+    md = _strip_foreign_garbage(md)
+    md = re.sub(r"([：:，、；,])\s*。", r"\1", md)
+    md = re.sub(r"(?<=\S)\s*(##\s+)", r"\n\n\1", md)
     md = re.sub(r"\s*(\[\[(?:IMG\d+|COMIC)\]\])\s*", r"\n\n\1\n\n", md)
     md = md.replace("——", "，").replace("—", "，")
     lines: list[str] = []
@@ -1523,15 +1567,28 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     if over35:
         g_errs.append(f"para_over_35({len(over35)}段,max={max(over35)})")
 
-    # 6) 审校表/元指令零泄漏硬门禁（防阶段 05/06 表格与补字提示词漏入正文）
-    _plain_a1 = _html_lib.unescape(re.sub(r"<[^>]+>", " ", html_txt))
+    # 6) 审校表/元指令/异语乱码/畸形标点零泄漏硬门禁（只扫正文与图注，避开往期文章链接）
+    _body_html_a1 = html_txt.split('data-pastLinks="1"', 1)[0]
+    _plain_a1 = _html_lib.unescape(re.sub(r"<[^>]+>", " ", _body_html_a1))
     _a1_leak_re = re.compile(
         r"(\|\s*(?:结构|措辞|节奏|问题类型|修改建议|原句|位置|格式修正|口语化修正|过度解释)|"
         r"\|\s*删掉|新写内容[（(]|补充约\d+字|审校表|修改清单|建议改为|按要求输出新段落)"
     )
     _a1_leaks = _a1_leak_re.findall(_plain_a1)
-    if _a1_leaks or _plain_a1.count("|") >= 6:
+    if _a1_leaks or _plain_a1.count("|") >= 2:
         g_errs.append(f"audit_table_leak(hits={_a1_leaks[:3]},pipes={_plain_a1.count('|')})")
+    _a1_foreign_re = re.compile(
+        r"[\u0370-\u03ff\u0400-\u04ff\u0530-\u058f\u0590-\u05ff\u0600-\u06ff\u0900-\u097f"
+        r"\u0e00-\u0e7f\u1000-\u109f\u10a0-\u10ff\uac00-\ud7af\ue000-\uf8ff\ufffd\U000f0000-\U0010ffff]"
+    )
+    _a1_f = _a1_foreign_re.findall(_plain_a1)
+    if _a1_f:
+        g_errs.append(f"foreign_garbage_chars({len(_a1_f)}处,{[hex(ord(c)) for c in _a1_f[:4]]})")
+    _a1_bp = re.findall(r"[：:,，；、]\s*。|（。|「。|『。", _plain_a1)
+    if _a1_bp:
+        g_errs.append(f"bad_punct({len(_a1_bp)}处,{_a1_bp[:3]})")
+    if "\\n" in _body_html_a1 or re.search(r"<p\b[^>]*>[^<]*##\s+", _body_html_a1):
+        g_errs.append("raw_markdown_or_literal_newline_in_html")
 
     if g_errs:
         print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)

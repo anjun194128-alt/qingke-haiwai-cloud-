@@ -174,6 +174,71 @@ def _call_with_fallback(api_key: str, models: list[str], system_prompt: str, use
     raise RuntimeError(f"wechat-writer stage failed: {last_err}")
 
 
+AUDIT_LEAK_RE = re.compile(
+    r"(\|\s*(?:结构|措辞|节奏|问题类型|修改建议|原句|位置|格式修正|口语化修正|过度解释)|"
+    r"\|\s*删掉|建议改为|修改建议|按要求输出新段落|审校清单|审校意见|修改清单)"
+)
+META_PREFIX_LINE_RE = re.compile(
+    r"^(?:(?:新写内容|补充内容|新增段落|润色后正文|改写后正文|精修后正文|修订后正文|审校后正文|第[一二三四五六七]阶段|阶段\s*0?[1-7]).*[:：]?\s*|"
+    r"(?:以下是|下面(?:是|为))(?:.*?(?:清单|表格|改写|润色|段落|修改|正文|建议|内容).*|.*[:：]\s*))$"
+)
+FOREIGN_GARBAGE_RE = re.compile(
+    r"[\u0370-\u03ff\u0400-\u04ff\u0530-\u058f\u0590-\u05ff\u0600-\u06ff\u0900-\u097f"
+    r"\u0e00-\u0e7f\u1000-\u109f\u10a0-\u10ff\uac00-\ud7af\ue000-\uf8ff\ufffd\U000f0000-\U0010ffff]+"
+)
+
+
+def _strip_foreign_garbage(text: str) -> str:
+    """剔除免费大模型偶发吐出的希腊/缅甸/亚美尼亚/西里尔/私用区等异语乱码 token。"""
+    return FOREIGN_GARBAGE_RE.sub("", str(text or ""))
+
+
+def _is_audit_table_leak(text: str) -> bool:
+    if not text:
+        return True
+    if AUDIT_LEAK_RE.search(text):
+        return True
+    if any(ln.count("|") >= 2 for ln in text.splitlines()) or text.count("|") >= 3:
+        return True
+    return False
+
+
+def _sanitize_llm_prose(text: str) -> str:
+    out_lines = []
+    for ln in str(text or "").splitlines():
+        s = _strip_foreign_garbage(ln).strip()
+        if not s:
+            out_lines.append("")
+            continue
+        if META_PREFIX_LINE_RE.match(s) or re.match(r"^新写内容[（(].*[)）][:：]?$", s):
+            continue
+        if s.count("|") >= 2 or AUDIT_LEAK_RE.search(s):
+            continue
+        out_lines.append(s)
+    return "\n".join(out_lines).strip()
+
+
+def _parse_json_lenient_d(raw: str) -> dict:
+    s = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.S).strip()
+    s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.I).strip()
+    i = s.find("{")
+    if i < 0:
+        raise ValueError("no json start")
+    j = s.rfind("}")
+    cand = s[i:j + 1] if j > i else s[i:]
+    for attempt in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
+        try:
+            obj = json.loads(attempt, strict=False)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    obj, _ = json.JSONDecoder(strict=False).raw_decode(s[i:])
+    if not isinstance(obj, dict):
+        raise ValueError("not dict")
+    return obj
+
+
 def _markers_intact(original: str, candidate: str) -> bool:
     if len(candidate) < 1100:
         return False
@@ -244,11 +309,15 @@ def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str
             max_tokens=8192,
         )
         raw_clean = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", raw.strip()).strip()
-        m_json = re.search(r"\{.*\}", raw_clean, re.S)
-        obj = json.loads(m_json.group(0) if m_json else raw_clean)
-        new_title = (obj.get("title") or title).strip()
-        new_md = (obj.get("article_md") or "").strip()
-        notes = (obj.get("notes") or f"reviewed by {m}").strip()
+        obj = _parse_json_lenient_d(raw_clean)
+        new_title = _strip_foreign_garbage((obj.get("title") or title).strip()).replace("|", "").replace("\n", " ").strip()
+        if not new_title or _is_audit_table_leak(new_title):
+            new_title = title
+        new_md_raw = (obj.get("article_md") or "").strip()
+        if _is_audit_table_leak(new_md_raw):
+            return new_title, md_text, f"{m}: 正文含审校表/元指令泄漏，保留 Step 06 版"
+        new_md = _sanitize_llm_prose(new_md_raw)
+        notes = _strip_foreign_garbage((obj.get("notes") or f"reviewed by {m}").strip())
         if _markers_intact(md_text, new_md):
             return new_title, new_md, f"{m}: {notes}"
         return new_title, md_text, f"{m}: 标题已审校，正文因标记保护保留 Step 06 版"
@@ -259,7 +328,7 @@ def run_publish_review(title: str, md_text: str, api_key: str) -> tuple[str, str
 def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path | None = None, title: str = "") -> tuple[str, str]:
     """执行 wechat-writer Step 05（去AI痕迹审校）→ Step 06（人工化润色与留白）→ Step 07（公众号发布审校）。"""
     if not _any_text_channel_ready():
-        return md_text
+        return (title or str(topic.get("event") or "")), md_text
 
     anti_ai = _read_ww("anti-ai.md")
     vocab = _read_ww("references/vocabulary.md")
@@ -325,12 +394,18 @@ def run_five_stage_deai(md_text: str, topic: dict, api_key: str, log_path: Path 
                 max_tokens=8192,
             )
             ok = all(tag in cand for tag in re.findall(r"\[\[(?:IMG\d+|COMIC)\]\]", sec))
-            if ok and len(cand) >= int(len(sec) * 0.65):
-                rewritten_secs.append(cand)
-                used_models.append(f"sec{idx}={chosen}")
-            else:
+            if _is_audit_table_leak(cand):
                 rewritten_secs.append(sec)
-                used_models.append(f"sec{idx}=keep")
+                used_models.append(f"sec{idx}=leak_guard")
+            else:
+                cand_clean = _sanitize_llm_prose(cand)
+                ok_c = all(tag in cand_clean for tag in re.findall(r"\[\[(?:IMG\d+|COMIC)\]\]", sec))
+                if ok_c and len(cand_clean) >= int(len(sec) * 0.65):
+                    rewritten_secs.append(cand_clean)
+                    used_models.append(f"sec{idx}={chosen}")
+                else:
+                    rewritten_secs.append(sec)
+                    used_models.append(f"sec{idx}=keep")
         except Exception:
             rewritten_secs.append(sec)
             used_models.append(f"sec{idx}=err")

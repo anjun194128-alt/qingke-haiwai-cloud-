@@ -58,7 +58,7 @@ URL_MAX_INTRA = 2   # 一篇内同一 URL 最大占用格数
 def ahash(path: Path) -> str:
     with Image.open(path) as im:
         g = im.convert("L").resize((16, 16))
-        px = list(g.getdata())
+        px = list(g.get_flattened_data()) if hasattr(g, "get_flattened_data") else list(g.getdata())
     avg = sum(px) / len(px)
     return "".join("1" if v > avg else "0" for v in px)
 
@@ -108,7 +108,7 @@ def load_urls(slug_dir: Path) -> dict[str, str]:
     for it in items:
         if not isinstance(it, dict):
             continue
-        img = it.get("img") or it.get("id")
+        img = it.get("img") or it.get("id") or it.get("slot")
         url = it.get("url") or it.get("source_page")
         if img and url:
             out[img] = str(url).rstrip("/")
@@ -175,8 +175,8 @@ def main(argv: list[str]) -> int:
         for j in range(i + 1, len(hash_map)):
             k1, s1, h1 = hash_map[i]
             k2, s2, h2 = hash_map[j]
-            if k1.rsplit("/", 1)[0] == k2.rsplit("/", 1)[0]:
-                continue  # 篇内同图不同名不在此查（质量检查已覆盖）
+            if k1 == k2:
+                continue
             d = hamming(h1, h2)
             th = DUP_INTRA if s1 == s2 else DUP_CROSS
             if d <= th:

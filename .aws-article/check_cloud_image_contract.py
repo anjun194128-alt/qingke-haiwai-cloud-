@@ -108,11 +108,15 @@ def evaluate(art_dir: Path) -> list[str]:
                     break
 
     if len(plan_imgs) >= MIN_IMAGES_FOR_STRICT:
-        segs = {str(x.get("segment") or "").strip() for x in plan_imgs if str(x.get("segment") or "").strip()}
+        segs = {
+            str(x.get("segment") or "").strip()
+            for x in plan_imgs
+            if str(x.get("segment") or "").strip() and "待人工核对段落" not in str(x.get("segment") or "")
+        }
         if len(segs) < MIN_DISTINCT_SEGMENTS:
             violations.append(
-                f"G1 段落级配图契约未真实落盘：{len(plan_imgs)} 格仅 {len(segs)} 个不同 segment"
-                f"（要求 ≥{MIN_DISTINCT_SEGMENTS}，禁止全篇回填同一 event）"
+                f"G1 段落级配图契约未真实落盘：{len(plan_imgs)} 格仅 {len(segs)} 个不同真实 segment"
+                f"（要求 ≥{MIN_DISTINCT_SEGMENTS}，禁止全篇回填同一 event 或占位符）"
             )
 
     if isinstance(audit, dict) and isinstance(audit.get("images"), dict):

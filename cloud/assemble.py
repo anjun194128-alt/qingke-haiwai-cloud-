@@ -74,6 +74,8 @@ def image_block(src: str, caption: str, evidence: bool = True) -> str:
 
 
 def render_body(markdown: str, mapping: dict) -> str:
+    # 先还原模型偶发吐出的双转义字面量 \n，避免 "## 标题" 被塞进 <p> 段落中渲染
+    markdown = markdown.replace("\\r\\n", "\n").replace("\\n", "\n")
     # 若 LLM 把 [[IMGn]] 或 [[COMIC]] 写在了段落中间，先拆成独立行
     normalized_md = re.sub(r"\s*(\[\[(?:IMG\d+|COMIC)\]\])\s*", r"\n\1\n", markdown)
     result = []
@@ -111,16 +113,16 @@ def render_body(markdown: str, mapping: dict) -> str:
         first_i_p = seq_s[:seq_s.index("I")].count("P")
         if first_i_p > int(p_cnt * 0.50):
             raise ValueError(f"正文前 50% 无配图（首图位于第 {first_i_p}/{p_cnt} 段后）")
-        # 校验四分位均匀度（排除文末漫画后，严禁前密后空、后 25% 零图）
-        i_positions, p_seen = [], 0
-        for ch in seq_s:
-            if ch == "P":
+        # 校验四分位均匀度（仅统计正文实拍证据图，排除文末四格漫画，避免漫画掩盖尾部空档）
+        ev_positions, p_seen = [], 0
+        for seg in result:
+            if seg.startswith("<p "):
                 p_seen += 1
-            elif ch == "I":
-                i_positions.append(p_seen)
-        if len(i_positions) >= 8 and p_cnt >= 24:
+            elif seg.startswith('<img class="body-image" data-body-image="1"'):
+                ev_positions.append(p_seen)
+        if len(ev_positions) >= 8 and p_cnt >= 24:
             q_c = [0, 0, 0, 0]
-            for pp in i_positions:
+            for pp in ev_positions:
                 q_c[min(3, int((pp / max(1, p_cnt)) * 4))] += 1
             if q_c[3] == 0 or (max(q_c) - min(q_c) >= 4):
                 raise ValueError(f"配图分布不均（四等分={q_c}，禁止前密后空）")

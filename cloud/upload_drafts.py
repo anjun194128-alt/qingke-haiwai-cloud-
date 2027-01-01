@@ -57,7 +57,7 @@ def readback_verify(meta: dict, local_html: str, rb: dict) -> dict:
     links = re.findall(r'<a\b[^>]*href="https://mp\.weixin\.qq\.com/s[^"]*"', remote_html)
     linktype = re.findall(r'data-linktype="2"', remote_html)
     no_md_link = "](" not in remote_html
-    profiles = len(re.findall(r"mp-common-profile", remote_html))
+    profiles = len(re.findall(r"<mp-common-profile\b", remote_html))
     stmts = len(re.findall(r"原创声明：", remote_html))
     no_local = 'src="imgs/' not in remote_html
     no_h1 = "<h1" not in remote_html.lower()
@@ -168,7 +168,7 @@ def upload_batch(batch_dir: Path, only_slugs: set[str] | None = None) -> list[di
             else:
                 url = _retry(wp.upload_content_image, token, str(fp))
                 cache[ck] = {"url": url}
-            content = content.replace("imgs/" + ref, url)
+            content = content.replace(f'src="imgs/{ref}"', f'src="{url}"')
 
         cover = d / "imgs" / "cover.jpg"
         if not cover.exists():

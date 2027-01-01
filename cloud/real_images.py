@@ -393,7 +393,7 @@ def wikimedia_search(q: str, n: int = 8) -> list[dict]:
         st, _, raw = _http_get(
             f"https://commons.wikimedia.org/w/api.php?{qs}",
             timeout=12,
-            headers={"User-Agent": "QingkeOverseasBot/1.0"},
+            headers={"User-Agent": "QingkeOverseasBot/1.0 (https://github.com/anjun194128-alt/qingke-haiwai-cloud-)"},
         )
         if st != 200:
             return []
@@ -919,8 +919,9 @@ def collect_12_real_images(
         ("pw_bing", lambda: playwright_bing_images_batch(queries[:5], n_per_query=22)),
         ("wm", lambda: wikimedia_search(" ".join(subject_terms[:2]), n=12)),
     ]
+    for q in queries[:5]:
+        jobs.append(("baidu", lambda qq=q: baidu_images_search(qq, n=18)))
     for q in queries[:3]:
-        jobs.append(("baidu", lambda qq=q: baidu_images_search(qq, n=16)))
         jobs.append(("sogou", lambda qq=q: sogou_images_search(qq, n=16)))
     with ThreadPoolExecutor(8) as ex:
         futs = [(eng, ex.submit(fn)) for eng, fn in jobs]
@@ -1161,7 +1162,7 @@ def collect_12_real_images(
     fam_obj_cnt: collections.Counter = collections.Counter()
     fam_all_cnt: collections.Counter = collections.Counter()
     max_fam_object = 4
-    max_fam_all = max(4, int(want * contract.MAX_SAME_ENTITY_RATIO))
+    max_fam_all = max(4, int(want * 0.42))
     for pass_limit in (1, 2):
         for item, pk in approved_pool:
             if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 28 for x in used_dh_local):
@@ -1222,8 +1223,9 @@ def collect_12_real_images(
         except Exception as e:
             print(f"[A1-AUDIT-R2-WARN] 二轮复核跳过（保留一轮结果）: {str(e)[:80]}", flush=True)
 
-    # 6.5 按 spec["images"] 逐槽位语义对位重排（SOP §6.3：让每张图精准落到最贴合的段落槽位，不再按域名盲排！）
+    # 6.5 按 spec["images"] 逐槽位语义对位重排（SOP §6.3：让每张图精准落到最贴合的段落槽位，同时记录真实 matched_spec_idx 与 overlap）
     spec_imgs = spec.get("images") or []
+    aligned_meta: list[tuple[dict, dict, int, int]] = []
     if spec_imgs and len(selected_entries) > 1:
         def _grams(txt: str) -> set[str]:
             g = set()
@@ -1235,7 +1237,6 @@ def collect_12_real_images(
             return g
 
         rem = list(selected_entries)
-        aligned: list[tuple[dict, dict]] = []
         for si in range(len(selected_entries)):
             sp_i = spec_imgs[si] if si < len(spec_imgs) and isinstance(spec_imgs[si], dict) else {}
             sg = _grams(f"{sp_i.get('search_query', '')} {sp_i.get('proves', '')} {sp_i.get('segment', '')} {sp_i.get('expect', '')}")
@@ -1246,16 +1247,20 @@ def collect_12_real_images(
                 if sc > best_sc:
                     best_sc, best_k = sc, k
             if best_sc <= 0:
-                # 零语义重合时不做强行安插，宁可让后续契约门禁判定不合格，也不把无关图塞进槽位
-                aligned.extend(rem)
+                # 零语义重合时不再强行伪造配对，如实记录 matched_spec_idx=-1 供门禁核查
+                for r_it, r_vj in rem:
+                    aligned_meta.append((r_it, r_vj, -1, 0))
                 break
-            aligned.append(rem.pop(best_k))
-        selected_entries = aligned
+            chosen_it, chosen_vj = rem.pop(best_k)
+            aligned_meta.append((chosen_it, chosen_vj, si if si < len(spec_imgs) else -1, best_sc))
+    else:
+        for si, (it_c, vj_c) in enumerate(selected_entries):
+            aligned_meta.append((it_c, vj_c, si if si < len(spec_imgs) else -1, -1))
 
     # 7. 落盘 IMG1..IMGN + 英文原件自动追加中文对照条
     picked: list[dict] = []
     per_domain: dict[str, int] = {}
-    for slot_idx, (item, vj) in enumerate(selected_entries, 1):
+    for slot_idx, (item, vj, matched_spec_idx, sem_overlap) in enumerate(aligned_meta, 1):
         cand = item["cand"]
         dom = cand["domain"]
         sk = str(vj.get("scene_kind") or "scene_photo").strip().lower()
@@ -1292,6 +1297,10 @@ def collect_12_real_images(
         per_domain[dom] = per_domain.get(dom, 0) + 1
         picked.append({
             "slot": slot,
+            "id": slot,
+            "img": slot,
+            "matched_spec_idx": matched_spec_idx,
+            "semantic_overlap": sem_overlap,
             "file": f"imgs/final/{slot}.jpg",
             "caption": f"{caption}（{SCENE_KIND_TO_ENTITY_TYPE.get(sk, '现场实拍')} · 来源：{dom}）",
             "source": dom,
@@ -1308,11 +1317,12 @@ def collect_12_real_images(
 
     print(f"[A1-IMG] calls={calls} real_picked={len(picked)}/{want} domains={len(per_domain)}", flush=True)
 
-    # 写 image-map.json / image-plan.json / image-sources.json / visual-audit.json（真实留痕）
+    # 写 image-map.json / image-plan.json / image-sources.json / visual-audit.json（真实留痕，修复旧版循环变量串格 Bug）
     image_map = {}
     plan_imgs = []
     audit_imgs = {}
-    for item in picked:
+    spec_imgs_for_plan = spec.get("images") or []
+    for p_idx, item in enumerate(picked):
         slot = item["slot"]
         image_map[slot] = {
             "file": item["file"],
@@ -1327,10 +1337,11 @@ def collect_12_real_images(
             "watermark": "none",
         }
         sp_i = {}
-        spec_imgs_for_plan = spec.get("images") or []
-        if 0 <= slot_idx - 1 < len(spec_imgs_for_plan) and isinstance(spec_imgs_for_plan[slot_idx - 1], dict):
-            sp_i = spec_imgs_for_plan[slot_idx - 1]
+        ms_idx = item.get("matched_spec_idx", p_idx)
+        if isinstance(ms_idx, int) and 0 <= ms_idx < len(spec_imgs_for_plan) and isinstance(spec_imgs_for_plan[ms_idx], dict):
+            sp_i = spec_imgs_for_plan[ms_idx]
         seg_text = str(sp_i.get("segment") or sp_i.get("proves") or "").strip()
+        is_aligned = bool(seg_text) and (item.get("semantic_overlap", -1) != 0)
         plan_imgs.append({
             "id": slot,
             "segment": seg_text or f"槽位{slot}待人工核对段落",
@@ -1338,16 +1349,23 @@ def collect_12_real_images(
             "proves": str(sp_i.get("proves") or f"证明{item['subject_entity']}相关事实：{item['actual'][:24]}"),
             "expect": str(sp_i.get("expect") or item["actual"][:28]),
             "subject_entity": item["subject_entity"],
-            "is_direct_subject": bool(sp_i.get("is_direct_subject", False)),
+            "is_direct_subject": bool(sp_i.get("is_direct_subject", False)) if is_aligned else False,
             "scene_kind": item["scene_kind"],
+            "matched_spec_idx": ms_idx,
+            "semantic_overlap": item.get("semantic_overlap", -1),
         })
+        problems = []
+        if not seg_text:
+            problems.append("未找到段落级槽位契约，需人工复核是否为本体图")
+        elif item.get("semantic_overlap", -1) == 0:
+            problems.append("与段落槽位词面重合为0，需人工复核是否跑题")
         audit_imgs[slot] = {
             "body_claim": seg_text or f"对应槽位{slot}的具体正文事实",
             "caption": item["caption"],
             "actual": item["actual"],
             "entity_type": SCENE_KIND_TO_ENTITY_TYPE.get(item["scene_kind"], "现场实拍"),
-            "match": bool(seg_text),
-            "problems": [] if seg_text else ["未找到段落级槽位契约，需人工复核是否为本体图"],
+            "match": is_aligned,
+            "problems": problems,
         }
 
     (art_dir / "image-map.json").write_text(json.dumps(image_map, ensure_ascii=False, indent=2), encoding="utf-8")
