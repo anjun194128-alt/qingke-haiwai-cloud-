@@ -11,7 +11,10 @@
   G2 同一产品族 object_photo 不得超过 4 张且不得超过全部格的 40%；
   G3 同一实体（剥离版本/型号后缀后）占格不得超过 50%；
   G4 形态多样性：10 格以上至少 2 种 scene_kind（禁止全篇实物照）；
-  G5 禁止硬编码回填的 visual-audit.json 自证（全部 match=True / problems=[] 且 body_claim 模板化）。
+  G5 禁止硬编码回填的 visual-audit.json 自证（全部 match=True / problems=[] 且 body_claim 模板化）；
+  G6(S3) 泛关联氛围物件黑名单（对应段落未提及即拦截）；
+  G7 视觉审计未通过/词面零重合格数 <=2（容忍去AI味改写造成的少量词面漂移）；
+  G8 最终 article.html 中证据图位置与 image-plan.json 的 segment 语义对齐（完全脱钩 <=4 张，抓系统性错位）。
 
 用法：
   python .aws-article/check_cloud_image_contract.py <article_dir|batch_dir>
@@ -32,6 +35,8 @@ MAX_SAME_FAMILY_OBJECT = 4
 MAX_SAME_FAMILY_OBJECT_RATIO = 0.40
 MAX_SAME_ENTITY_RATIO = 0.50
 MIN_DISTINCT_SCENE_KINDS = 2
+MAX_UNRESOLVED_AUDIT = 2       # 视觉审计未通过/词面零重合格数上限（容忍去AI味改写造成的少量词面漂移）
+MAX_DETACHED_HTML_SLOTS = 4    # 最终 HTML 中与段落契约完全脱钩的证据图上限（抓系统性错位，不误杀改写）
 
 # 版本/配件/外观后缀，剥离后归并到同一产品族
 _VARIANT_WORDS = (
@@ -63,6 +68,57 @@ def _load_json(path: Path) -> dict | list | None:
         return json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         return None
+
+
+def _bigrams(text: str) -> set[str]:
+    t = re.sub(r"<[^>]+>", " ", str(text or ""))
+    t = re.sub(r"\[\[/?[OY]\]\]", "", t)
+    g: set[str] = set()
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", t):
+        for i in range(len(seg) - 1):
+            g.add(seg[i:i + 2])
+    for en in re.findall(r"[a-z0-9]{2,}", t.lower()):
+        g.add(en)
+    return g
+
+
+def _html_slot_coverages(art_dir: Path, plan_imgs: list[dict]) -> list[float]:
+    """按最终 article.html 中证据图的真实位置，逐张与 image-plan.json 的 segment 做一对一语义覆盖匹配。
+
+    图片固定插在它所证明的正文段之后，所以取每张证据图紧邻的前 1-2 个正文段合并做锚点；
+    用全局贪心一对一匹配，避免受 IMG 编号顺序或短段拆分影响。
+    """
+    hp = art_dir / "article.html"
+    if not hp.exists():
+        return []
+    ht = hp.read_text(encoding="utf-8", errors="ignore")
+    p_re = r'<p style="margin:20px 0;[^"]*">(.*?)</p>'
+    img_re = r'<img\b[^>]*data-body-image="1"[^>]*>'
+    toks = re.findall(f"({p_re})|({img_re})", ht, re.S)
+    seq: list[tuple[str, str]] = []
+    for m in toks:
+        seq.append(("P", m[0]) if m[0] else ("I", ""))
+    anchors: list[set[str]] = []
+    for k, (typ, _) in enumerate(seq):
+        if typ != "I":
+            continue
+        prev_ps = [seq[j][1] for j in range(k - 1, -1, -1) if seq[j][0] == "P"][:2]
+        anchors.append(_bigrams("".join(reversed(prev_ps))))
+    segs = [_bigrams(str(x.get("segment") or "")) for x in plan_imgs]
+    score = [
+        [len(a & s) / max(1, len(s)) if s else 1.0 for s in segs]
+        for a in anchors
+    ]
+    used: set[int] = set()
+    covs: list[float] = []
+    for row in score:
+        cand = sorted(((row[j], j) for j in range(len(segs)) if j not in used), reverse=True)
+        if cand and cand[0][0] > 0:
+            covs.append(cand[0][0])
+            used.add(cand[0][1])
+        else:
+            covs.append(0.0)
+    return covs
 
 
 def evaluate(art_dir: Path) -> list[str]:
@@ -126,6 +182,35 @@ def evaluate(art_dir: Path) -> list[str]:
             for v in aimgs.values() if isinstance(v, dict)
         ):
             violations.append("G5 视觉审计为模板化回填自证（body_claim 全为『证明…相关论述』且全 match=True）")
+        unresolved = [
+            str(k) for k, v in aimgs.items()
+            if isinstance(v, dict) and (v.get("match") is not True or v.get("problems"))
+        ]
+        if len(unresolved) > MAX_UNRESOLVED_AUDIT:
+            violations.append(
+                f"G7 视觉审计未通过/待复核格过多：{len(unresolved)} 格（{', '.join(unresolved[:4])}），"
+                f"上限 {MAX_UNRESOLVED_AUDIT} 格，禁止拿未对齐图放行"
+            )
+    zero_ov = [
+        str(x.get("id") or f"IMG{i + 1}")
+        for i, x in enumerate(plan_imgs)
+        if isinstance(x, dict) and x.get("semantic_overlap") == 0
+    ]
+    if len(zero_ov) > MAX_UNRESOLVED_AUDIT:
+        violations.append(
+            f"G7 段落槽位词面零重合图过多：{len(zero_ov)} 格（{', '.join(zero_ov[:4])}），"
+            f"上限 {MAX_UNRESOLVED_AUDIT} 格"
+        )
+
+    # G8 最终 HTML 配图位置必须与 image-plan.json 的 segment 对得上（防重排后图文脱钩）
+    if len(plan_imgs) >= MIN_IMAGES_FOR_STRICT:
+        covs = _html_slot_coverages(art_dir, plan_imgs)
+        detached = sum(1 for c in covs if c < 0.05)
+        if detached > MAX_DETACHED_HTML_SLOTS:
+            violations.append(
+                f"G8 配图与正文段落脱钩：{detached}/{len(covs)} 张证据图所在位置找不到对应 segment"
+                f"（上限 {MAX_DETACHED_HTML_SLOTS} 张）"
+            )
 
     # G6(S3) 泛关联物件黑名单：若 caption/subject_entity 落入泛关联氛围物件且对应段落未提及，直接拦截
     _s3_bad = ("官网首页", "机房网线", "写字楼外观", "空办公室", "抽象蓝光", "概念插画")
@@ -209,9 +294,56 @@ def self_test() -> int:
             json.dumps({"images": {f"IMG{i}": {"body_claim": f"证明第{i}段的具体事实", "match": True, "problems": []} for i in range(1, 13)}}, ensure_ascii=False),
             encoding="utf-8",
         )
+        # 正例补上对齐的最终 HTML（12 段各有独立 segment + 12 张证据图），验证 G8 不误杀
+        segs_good = [f"第{i + 1}段专门讨论{i + 1}号独特议题{chr(0x4e00 + i)}的具体证据" for i in range(12)]
+        (good / "image-plan.json").write_text(
+            json.dumps({"images": [{"segment": s} for s in segs_good]}, ensure_ascii=False), encoding="utf-8"
+        )
+        (good / "visual-audit.json").write_text(
+            json.dumps({"images": {f"IMG{i + 1}": {"body_claim": f"证明{s}", "match": True, "problems": []} for i, s in enumerate(segs_good)}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        html_good = "\n".join(
+            f'<p style="margin:20px 0;color:#111;">{s}</p>\n'
+            f'<img class="body-image" data-body-image="1" src="imgs/final/IMG{i + 1}.jpg">'
+            for i, s in enumerate(segs_good)
+        )
+        (good / "article.html").write_text(html_good, encoding="utf-8")
         good_errs = evaluate(good)
         assert not good_errs, f"正例被误杀: {good_errs}"
-        print("[SELF-TEST PASS] 反例(索尼11张PS5产品照)被拦截 %d 项；正例(12段多形态)PASS" % len(bad_errs))
+
+        # G7 反例：3 格语义零重合 + 审计未通过
+        unres = root / "unresolved"
+        unres.mkdir()
+        (unres / "image-sources.json").write_text((good / "image-sources.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (unres / "article.html").write_text(html_good, encoding="utf-8")
+        (unres / "image-plan.json").write_text(
+            json.dumps({"images": [{"segment": s, "semantic_overlap": 0 if i >= 9 else 3} for i, s in enumerate(segs_good)]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (unres / "visual-audit.json").write_text(
+            json.dumps({"images": {
+                f"IMG{i + 1}": {"body_claim": f"证明{s}", "match": i < 9, "problems": [] if i < 9 else ["零重合"]}
+                for i, s in enumerate(segs_good)
+            }}, ensure_ascii=False), encoding="utf-8",
+        )
+        assert any("G7" in e for e in evaluate(unres)), "G7 未拦截未对齐图"
+
+        # G8 反例：最终 HTML 里图片全部贴到与 segment 完全无关的段落
+        detached = root / "detached"
+        detached.mkdir()
+        (detached / "image-sources.json").write_text((good / "image-sources.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (detached / "image-plan.json").write_text((good / "image-plan.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (detached / "visual-audit.json").write_text((good / "visual-audit.json").read_text(encoding="utf-8"), encoding="utf-8")
+        html_bad = "\n".join(
+            f'<p style="margin:20px 0;color:#111;">完全另外一套无关叙述编号{chr(0x9600 + i)}与随机词句</p>\n'
+            f'<img class="body-image" data-body-image="1" src="imgs/final/IMG{i + 1}.jpg">'
+            for i in range(12)
+        )
+        (detached / "article.html").write_text(html_bad, encoding="utf-8")
+        assert any("G8" in e for e in evaluate(detached)), "G8 未拦截图文脱钩"
+
+        print("[SELF-TEST PASS] 反例(索尼11张PS5产品照)拦截 %d 项；G7/G8 反例均命中；正例(12段多形态+对齐HTML)PASS" % len(bad_errs))
         for e in bad_errs:
             print(f"  - {e}")
         return 0

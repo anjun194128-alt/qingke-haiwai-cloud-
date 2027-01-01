@@ -696,7 +696,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
     opening_guide = OPENING_STYLES[style_idx % len(OPENING_STYLES)]
     sys_p = (
         "你是资深海外科技与商业一线观察者，为公众号「倾刻海外」撰写真人手写原创深度干货文章。"
-        "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」，严格遵守以下 7 条铁令：\n"
+        "你必须坚决杜绝「流水线无聊文章」「新闻通稿复述体」「正确废话」，严格遵守以下 8 条铁令：\n"
         "1. 【手写原创 + 手机短段排版 + AI 率严格 < 5%】每段总字数（含标点与数字）严格不超过 35 字（手机端 1–2 行一段），主体多写 22–34 字扎实细节单句段，每隔 3–4 段自然穿插 1 句 5–9 字口语短判断（句长变异系数 CV>=0.40，绝不连续 3 段写 <=12 字碎句）。\n"
         "2. 【零 AI 腔黑名单】严禁出现任何以下词句：翻译成人话、先把三件事讲清楚、先说结论、值得注意的是、不可否认、毋庸置疑、显而易见、不难发现、由此可见、综上所述、总而言之、归根结底、换句话说、换言之、一言以蔽之、某种程度上、从某种意义上、长远来看、拭目以待、双刃剑、不容小觑、前所未有、里程碑、赋能、闭环、抓手、底层逻辑、降维打击、护城河、这就是为什么、这意味着、这说明、让我们、深刻改变、重塑、重构、生态、范式、倒逼、赛道、痛点、破局；严禁「第一，…第二，…第三，…」「不是A，不是B，而是C」否定三连和对称警句。\n"
         "3. 【明确观点、零和稀泥】每个小标题下都要有自己的独立判断，全文自然融入 >=4 处明确立场句（可使用「按我看」「账算到这里」「坦白说」「我更倾向」「问题就在」「最该盯的是」「最实在的做法」「别指望」「直接给结论」等自然手写口吻），且**骑墙词必须为 0**（严禁：一方面、另一方面、有待观察、别急着信、两边都有道理、你觉得、你选哪个、别急着、长期并存、大致就是）。\n"
@@ -1254,12 +1254,26 @@ def _normalize_paragraphs_35_a1(md: str, max_chars: int = 35) -> str:
     return "\n\n".join(fixed)
 
 
-def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
+def _slot_bigrams(text: str) -> set[str]:
+    """段落-图契约语义对位用的中文 bigram + 英文词元集合。"""
+    t = re.sub(r"\[\[/?[OY]\]\]", "", str(text or ""))
+    g: set[str] = set()
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", t):
+        for i in range(len(seg) - 1):
+            g.add(seg[i:i + 2])
+    for en in re.findall(r"[a-z0-9]{2,}", t.lower()):
+        g.add(en)
+    return g
+
+
+def _ensure_all_img_slots_in_md(md: str, real_cnt: int, plan_segments: list[str] | None = None) -> str:
     """将 [[IMG1]]..[[IMG{real_cnt}]] 全篇浮点等分均匀重排到最终短段正文中：
     - 彻底剥离大模型初稿阶段堆在文章前 15% 的旧 [[IMGn]] 标记（防止前密后空、尾部 60-90 段无图）；
     - 按全篇总段数等分，每个大段（约 7-10 个短段）下面均匀配 1 张图，首图落在前 5%，尾图落在后 94%；
-    - 在理想等分点 ±2 段窗口内优先选含数字/实体的事实证据段，避开纯议论短句与紧贴 ## 小标题后首句。
+    - 在理想等分点 ±4 段窗口内优先选含数字/实体的事实证据段，并叠加 image-plan.json 的 segment 语义对位权重，
+      确保 [[IMGk]] 真正落在它要证明的那一段之后，避免后处理重排把已对齐的图贴错段落。
     """
+    seg_grams = [_slot_bigrams(s or "") for s in (plan_segments or [])]
     # 1. 先清除正文里所有旧 [[IMGn]]（无论是否重复或堆在开头），保留 [[COMIC]]
     cleaned = re.sub(r"\s*\[\[IMG\d+\]\]\s*", "\n\n", md)
     blocks = [b.strip() for b in re.split(r"\n\s*\n", cleaned) if b.strip()]
@@ -1306,26 +1320,38 @@ def _ensure_all_img_slots_in_md(md: str, real_cnt: int) -> str:
     if end_r <= start_r:
         start_r, end_r = 0, n_p - 1
 
-    chosen_ranks: list[int] = []
+    # 全局一对一语义对位：优先让 [[IMGk]] 落到 plan_segments[k-1] 对应的正文段之后，
+    # 同时用「离等分点距离」约束均匀度、用「相邻图至少隔 1 段」防 DOM III 堆图。
+    ideals = [round(start_r + j * (end_r - start_r) / max(1, k_need - 1)) if k_need > 1 else n_p // 2 for j in range(k_need)]
+    slot_grams = [seg_grams[j] if j < len(seg_grams) else set() for j in range(k_need)]
+    block_grams = [_slot_bigrams(blocks_no_comic[i]) for i in plain_idxs]
+    ev_scores = [_ev_score(blocks_no_comic[i]) for i in plain_idxs]
+
+    def _slot_cost(j: int, r: int) -> float:
+        sem = 30.0 * len(block_grams[r] & slot_grams[j]) / max(1, len(slot_grams[j])) if slot_grams[j] else 0.0
+        return abs(r - ideals[j]) * 1.0 - sem - ev_scores[r] * 0.5
+
+    rank_used: set[int] = set()
+    chosen_ranks = [-1] * k_need
+    for _cost, j, r in sorted((_slot_cost(j, r), j, r) for j in range(k_need) for r in range(n_p)):
+        if chosen_ranks[j] >= 0 or r in rank_used:
+            continue
+        if any(abs(r - x) < 2 for x in rank_used):
+            continue
+        chosen_ranks[j] = r
+        rank_used.add(r)
+        if all(x >= 0 for x in chosen_ranks):
+            break
     for j in range(k_need):
-        ideal = round(start_r + j * (end_r - start_r) / max(1, k_need - 1)) if k_need > 1 else n_p // 2
-        lo = max(0 if j == 0 else chosen_ranks[-1] + 2, ideal - 2)
-        hi = min(n_p - 1, ideal + 2)
-        if lo > hi:
-            lo = hi = min(n_p - 1, (chosen_ranks[-1] + 2) if chosen_ranks else ideal)
-        best_r = ideal if lo <= ideal <= hi else lo
-        best_sc = -999
-        for r in range(lo, hi + 1):
-            bi = plain_idxs[r]
-            sc = _ev_score(blocks_no_comic[bi]) * 2 - abs(r - ideal)
-            if bi + 1 < len(blocks_no_comic) and blocks_no_comic[bi + 1].startswith("## "):
-                sc += 2
-            if bi - 1 >= 0 and blocks_no_comic[bi - 1].startswith("## "):
-                sc -= 3
-            if sc > best_sc:
-                best_sc = sc
-                best_r = r
-        chosen_ranks.append(best_r)
+        if chosen_ranks[j] < 0:
+            avail = [r for r in range(n_p) if r not in rank_used and all(abs(r - x) >= 2 for x in rank_used)]
+            if not avail:
+                avail = [r for r in range(n_p) if r not in rank_used]
+            if avail:
+                r = min(avail, key=lambda rr: abs(rr - ideals[j]))
+                chosen_ranks[j] = r
+                rank_used.add(r)
+    chosen_ranks = [r for r in chosen_ranks if r >= 0]
 
     insert_map = {plain_idxs[r]: f"[[IMG{idx_k}]]" for idx_k, r in enumerate(chosen_ranks, 1)}
     out_blocks: list[str] = []
@@ -1493,11 +1519,34 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         return art_dir, spec, {"pass": False, "reason": f"real_images_too_few({real_cnt}/12)"}
 
     # 清理/补齐正文中全部 [[IMG1]]..[[IMG{real_cnt}]] 槽位与黄/橙重点密度，并最终强制压回每段 <=35 字
+    # 读取 image-plan.json 的真实段落契约，让 [[IMGk]] 落到它要证明的那一段之后（禁止后处理重排打乱图文对位）
+    plan_segs: list[str] = []
+    plan_file = art_dir / "image-plan.json"
+    if plan_file.exists():
+        try:
+            plan_segs = [
+                str(x.get("segment") or "")
+                for x in (json.loads(plan_file.read_text(encoding="utf-8")).get("images") or [])
+                if isinstance(x, dict)
+            ]
+        except (ValueError, OSError):
+            plan_segs = []
     md_now = (art_dir / "article.md").read_text(encoding="utf-8")
-    md_now = _ensure_all_img_slots_in_md(md_now, real_cnt)
+    md_now = _ensure_all_img_slots_in_md(md_now, real_cnt, plan_segments=plan_segs)
     md_now = _ensure_emphasis_counts_a1(md_now, min_y=10, min_o=12)
     md_now = _normalize_paragraphs_35_a1(md_now, 35)
     (art_dir / "article.md").write_text(md_now, encoding="utf-8")
+
+    # 后处理会拆段/补标记，必须复跑 AI 率 <5% 与明确观点硬门禁，防止最终正文退化却漏检
+    rc_ai_post, out_ai_post = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
+    rc_vp_post, out_vp_post = check_viewpoint_single(art_dir / "article.md")
+    if rc_ai_post != 0 or rc_vp_post != 0:
+        print(
+            f"[POST-LAYOUT-TEXT-BLOCK] {slug} 后处理复检未过: ai(rc={rc_ai_post}) vp(rc={rc_vp_post}) "
+            f"{out_ai_post[-160:]} | {out_vp_post}",
+            flush=True,
+        )
+        return art_dir, spec, {"pass": False, "reason": f"post_layout_text_gate(ai={rc_ai_post},vp={rc_vp_post})"}
 
     # 四格漫画（云端 AI 生图底稿 + PIL 黄底黑字）
     comic_raw = art_dir / "imgs" / "raw" / "comic-base.png"

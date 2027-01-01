@@ -9,8 +9,9 @@
 
 本门禁四类检查（任一 BLOCK 即不得出预览、不得入箱）：
   1. md5 精确重复：篇内 + 跨篇，逐字节相同即 BLOCK。
-  2. 感知哈希重复：16x16 均值哈希，篇内距离 <=DUP_INTRA、跨篇距离 <=DUP_CROSS 即 BLOCK
-     （同一页反复截图 / 同一张图换格式都会命中）。
+  2. 感知哈希重复：16x16 差分哈希 dHash，篇内距离 <=DUP_INTRA、跨篇距离 <=DUP_CROSS 即 BLOCK
+     （同一页反复截图 / 同一张图换格式都会命中；与 cloud/real_images.py 选图去重的
+     dHash<=28 口径一致，避免 aHash 对同亮度不同构图图片误杀）。
   3. 废图检测：
      a. 近黑占比 >= BLACK_FRAC（抓整幅黑块/黑底碎裁）；
      b. 全图灰度标准差 < UNIFORM_STD（近乎纯色无内容）；
@@ -42,8 +43,8 @@ except ImportError:
     print("需要 numpy / pillow")
     raise SystemExit(2)
 
-DUP_INTRA = 8       # 篇内感知哈希距离阈值
-DUP_CROSS = 6       # 跨篇感知哈希距离阈值
+DUP_INTRA = 28      # 篇内 dHash(16x16) 距离阈值，与选图引擎 real_images.py 一致
+DUP_CROSS = 24      # 跨篇 dHash(16x16) 距离阈值（跨篇更严，防不同主题复用同图）
 BLACK_LEVEL = 24    # 近黑像素阈值（0-255）
 BLACK_FRAC = 0.55   # 近黑占比判废
 UNIFORM_STD = 7.0   # 灰度标准差判废（近乎纯色）
@@ -56,11 +57,24 @@ URL_MAX_INTRA = 2   # 一篇内同一 URL 最大占用格数
 
 
 def ahash(path: Path) -> str:
+    """16x16 均值哈希（保留供历史对照，不作主判据）。"""
     with Image.open(path) as im:
         g = im.convert("L").resize((16, 16))
         px = list(g.get_flattened_data()) if hasattr(g, "get_flattened_data") else list(g.getdata())
     avg = sum(px) / len(px)
     return "".join("1" if v > avg else "0" for v in px)
+
+
+def dhash(path: Path, size: int = 16) -> str:
+    """16x16 差分哈希：对整体明暗分布不敏感，仅对构图/结构相似敏感，与 cloud/real_images.py 同口径。"""
+    with Image.open(path) as im:
+        g = im.convert("L").resize((size + 1, size))
+        px = list(g.get_flattened_data()) if hasattr(g, "get_flattened_data") else list(g.getdata())
+    w = size + 1
+    return "".join(
+        "1" if px[y * w + x + 1] > px[y * w + x] else "0"
+        for y in range(size) for x in range(size)
+    )
 
 
 def hamming(a: str, b: str) -> int:
@@ -152,8 +166,8 @@ def main(argv: list[str]) -> int:
             data = f.read_bytes()
             md5 = hashlib.md5(data).hexdigest()
             md5_map[md5].append(f"{slug}/{f.name}")
-            # 3 感知哈希
-            hash_map.append((f"{slug}/{f.name}", slug, ahash(f)))
+            # 3 感知哈希（dHash，与选图引擎同口径）
+            hash_map.append((f"{slug}/{f.name}", slug, dhash(f)))
 
         # 4 URL 占用
         urls = load_urls(slug_dir)
