@@ -840,7 +840,7 @@ def _score_cand_a1(cand: dict, kw_list: list[str], core_anchors: list[str] | Non
     dom = str(cand.get("domain") or "").lower()
     if any(b.lower() in tl for b in BAD_TITLE_WORDS):
         return -100
-    if _is_bad_scene_url(str(cand.get("page") or ""), str(cand.get("url") or "")) or any(bd in dom for bd in ("bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "taobao.com", "1688.com", "jd.com", "pinduoduo.com", "xiaohongshu.com", "chiphell.com", "gsmarena.com", "autohome.com.cn", "dongchedi.com", "yiche.com", "bitauto.com", "xueqiu.com", "csdn.net")):
+    if _is_bad_scene_url(str(cand.get("page") or ""), str(cand.get("url") or "")) or any(bd in dom for bd in ("bilibili.com", "youtube.com", "youtu.be", "douyin.com", "tiktok.com", "taobao.com", "1688.com", "jd.com", "pinduoduo.com", "xiaohongshu.com", "chiphell.com", "gsmarena.com", "autohome.com.cn", "dongchedi.com", "yiche.com", "bitauto.com", "xueqiu.com", "csdn.net", "pngtree.com", "lovepik.com", "pikbest.com", "huaban.com", "balldrop.com", "eventbrite.com", "amazon.com", "ebay.com", "arcadro.com", "qontak.com")):
         return -100
     if cand.get("from_seed"):
         return 12
@@ -1210,7 +1210,7 @@ def collect_12_real_images(
             f"这是最终入选的 {len(selected_entries)} 张正文配图拼表（#01~#{len(selected_entries):02d}）。\n"
             "请执行 WorkBuddy SOP 终极一票否决测试：把图注盖住，只看每格画面本身——读者能否一眼确认它直接证明这篇文章的主题与主角？\n"
             "只要出现以下任一问题，立刻把编号列入 reject_ids（宁可误杀绝不放水）：\n"
-            "1. 莫名其妙跑题、拍的是同品牌其他商品、旧型号串台、无关剧照、泛关联电脑桌/机房/风景/AI蓝光概念画；\n"
+            "1. 莫名其妙跑题、拍的是同品牌其他商品、旧型号串台、无关剧照、节日/派对烟花海报（如 New Years Eve/2025）、其他无关公司大 Logo（如 Tokopedia/Amazon）、街机/游戏机投币照、pngtree 等素材站插画、泛关联电脑桌/机房/风景/AI蓝光概念画；\n"
             "2. 画面盖着硕大标题字的视频封面、促销广告、二维码、纯白底文字网页截图；\n"
             "3. 请特别重点盯紧每格底部的【BR-ZOOM 右下角放大特写条】！只要出现任何平台水印、@博主名、公众号、汽车之家/懂车帝、台标或图库字样，立刻列入 reject_ids；\n"
             "4. 同主体/同场景重复凑数：同一公司Logo、同一栋大楼外墙、同一发布会相同机位全篇最多保留 1-2 张，超出立刻把多余重复格编号列入 reject_ids！\n"
