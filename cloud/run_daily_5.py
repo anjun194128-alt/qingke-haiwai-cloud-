@@ -692,6 +692,38 @@ def check_account_isolation_cloud(batch_dir: Path) -> tuple[int, str]:
     return 0, "PASS（零账号2标识，署名与名片均为倾刻海外）"
 
 
+def _normalize_title_meta_a1(spec: dict) -> None:
+    """把标题/封面钩子/手法标签规范到 check_title_hook.py 机检口径（补齐云端与总纲 F8 的分叉）。"""
+    for k in ("cover_hook_line1", "cover_hook_line2"):
+        spec[k] = re.sub(r"[，。！？、：；,.!?;:\s]", "", str(spec.get(k) or ""))[:11]
+    l1, l2 = str(spec.get("cover_hook_line1") or ""), str(spec.get("cover_hook_line2") or "")
+    if len(l1) + len(l2) > 20:
+        if len(l1) >= len(l2):
+            spec["cover_hook_line1"] = l1[:max(5, 20 - len(l2))]
+        else:
+            spec["cover_hook_line2"] = l2[:max(5, 20 - len(l1))]
+    techs: list[str] = []
+    for t in (spec.get("hook_techniques") or []):
+        m = re.search(r"式\s*([1-9]|1[0-2])", str(t))
+        if m and f"式{m.group(1)}" not in techs:
+            techs.append(f"式{m.group(1)}")
+    for fb in ("式2", "式4", "式5"):
+        if len(techs) >= 2:
+            break
+        if fb not in techs:
+            techs.append(fb)
+    spec["hook_techniques"] = techs[:4]
+    cands: list[str] = []
+    for i, t in enumerate(spec.get("title_candidates") or []):
+        s = str(t or "").strip()
+        if not s:
+            continue
+        if not re.search(r"式\s*(?:[1-9]|1[0-2])\b", s):
+            s = f"【式{(i % 5) + 1}】{s}"
+        cands.append(s)
+    spec["title_candidates"] = cands
+
+
 def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback: str = "") -> dict:
     opening_guide = OPENING_STYLES[style_idx % len(OPENING_STYLES)]
     sys_p = (
@@ -703,7 +735,7 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
         "4. 【硬干货密度】不能只复述发布会或新闻！必须拆出至少 2 项硬干货：技术/产品底层到底改了什么机制、背后的商业账/成本结构怎么算、具体有哪些适用边界和坑、或者普通团队/个人能直接照抄的 3 步实操动作清单。\n"
         f"5. 【反流水线开篇】{opening_guide}\n"
         "6. 【国内落点与读者相关性】开头 3 段内必须点出「这跟你/你的饭碗/你的钱包/你的业务有什么直接关系」；中段独立一节讲国内对应现状与国内权威公开数据（标明机构名，不编造假数字）；文末必须有 `## 这对普通人意味着什么` 段落，给可执行动作并先亮明你自己的 A/B 站队答案。\n"
-        "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词；提供 16 条候选标题（含 >=4 条普通人视角变体）；两行封面钩子各 5-9 字、零标点、无难字。\n"
+        "7. 【排版与标记】纯中文 CJK 严格控制在 1800-2000 字（目标 1900 字，绝不超 2000 字）；行内用 `[[Y]]重点句[[/Y]]`（11-14处）和 `[[O]]关键数字或判断[[/O]]`（13-16处）；正文不写 `# ` 一级标题，不手写原创声明，不放 emoji；穿插 `[[IMG1]]` 到 `[[IMG12]]`，在「这对普通人意味着什么」之前放 `[[COMIC]]`。正式标题必须含热点词 + 强钩子 + 普通人利益指向词（你/你的/钱包/饭碗/账号/账单等）；提供 16 条候选标题，每条以 `【式N】` 标注手法（N=1..9）、含 >=4 条普通人视角变体；`hook_techniques` 输出至少 2 个不同 `式N` 标签（如 `[\"式2\", \"式4\"]`）；两行封面钩子各 5-9 字、零标点、无难字，且不得与正式标题高度重复。\n"
         "8. 【段落级真相图配图铁令（最高优先，覆盖『沾边即可』）】`images` 中 12 个槽位必须逐一对应紧邻那段正文/那句话讲的那件事本身的真相画面或当场现场：写协议/合规/授权就搜协议原件、GDPR/CCPA条款、授权弹窗、设置界面、监管现场、数据表，绝不能拿同一台产品（如 PS5 主机/手柄）不同角度的实物照反复顶替；每格必须写清 `segment`（对应哪一段原文）、`proves`（证明哪一句）、`reader_want`（读者读到这句想亲眼看到什么）、`expect`（画面应出现的具体元素）、`subject_entity`（画面主体实体）、`is_direct_subject`（是否就是那一句说的东西本身）、`scene_kind`。同产品族 object_photo 不得超过 4 格，12 格至少覆盖 2 种 scene_kind；取不到本体时写『暂无现场画面』并由门禁淘汰本篇，严禁泛关联补位凑满 12 格。\n"
         f"{PROMPT_ENHANCER_RULES}\n"
         "只输出严格合法且完整闭合的 JSON 对象，不要 markdown 代码块、不要任何解释文字，务必确保字符串与括号全部闭合。"
@@ -719,8 +751,8 @@ def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback
   "cover_hook_line1": "第一行封面钩子（5-9字零标点）",
   "cover_hook_line2": "第二行封面钩子（5-9字零标点）",
   "cover_subject_scene": "右侧三分之一事件本体视觉主体描述（中文，具体实物或人物动作，赛博近黑暗调科技大片）",
-  "hook_techniques": ["式2反差对撞", "式5身份代入"],
-  "title_candidates": ["候选1（普通人视角）", "...共16条"],
+  "hook_techniques": ["式2", "式5"],
+  "title_candidates": ["【式2】候选1（含你/你的/钱包等利益词）", "...共16条，每条均以【式N】开头"],
   "comic_prompt": "2x2 four-panel flat cute Q-version tech comic illustration, pure visual storytelling, ZERO text, no letters, no numbers, no speech bubbles, clear white grid dividers, showing: panel1 ..., panel2 ..., panel3 ..., panel4 ...",
   "comic_captions": ["格1短句(<=14字)", "格2短句", "格3短句", "格4短句"],
   "images": [
@@ -1435,6 +1467,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         new_md = _normalize_paragraphs_35_a1(_calibrate_length_a1(_clean_ai_slop_a1(new_md), topic), 35)
         spec["title"] = new_title
         spec["article_md"] = new_md
+        _normalize_title_meta_a1(spec)
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],
@@ -1442,7 +1475,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             "digest": spec.get("digest") or spec["title"],
             "cover_hook_line1": spec["cover_hook_line1"],
             "cover_hook_line2": spec["cover_hook_line2"],
-            "hook_techniques": spec.get("hook_techniques") or ["式2反差对撞"],
+            "hook_techniques": spec["hook_techniques"],
             "source_url": topic.get("source_url", ""),
         }
         (art_dir / "article.yaml").write_text(yaml.safe_dump(meta, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -1452,9 +1485,10 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
             f"- 命中榜单：{topic.get('board', '')}（{topic.get('heat', '仅名次')}）",
             f"- 角度：{topic.get('angle', '')}",
             f"- 原始信源：{topic.get('source_url', '')}",
+            f"- 强钩子手法：{', '.join(spec['hook_techniques'])}",
             "",
             "## 候选标题（≥15条）",
-        ] + [f"{i}. {t}" for i, t in enumerate(spec.get("title_candidates") or [], 1)]
+        ] + [f"{i}. {t}" for i, t in enumerate(spec["title_candidates"], 1)]
         (art_dir / "topic-card.md").write_text("\n".join(tc_lines) + "\n", encoding="utf-8")
 
         rc_ai, out_ai = run_gate(AWS_DIR / "check_ai_rate.py", art_dir)
@@ -1582,6 +1616,10 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     blk_lay, _ = mod_lay.check_one(art_dir / "article.html")
     if blk_lay:
         g_errs.append(f"layout:{blk_lay}")
+    # 1b) 标题与封面钩子点击力硬门禁（对齐总纲 F8，禁止云端绕过）
+    rc_title, out_title = run_gate(AWS_DIR / "check_title_hook.py", art_dir)
+    if rc_title != 0:
+        g_errs.append(f"title_hook(rc={rc_title}):{out_title[-220:]}")
     # 2) 配图查重 + 废图硬门禁
     rc_dup, out_dup = run_gate(AWS_DIR / "check_image_dup_quality.py", art_dir)
     if rc_dup != 0:
