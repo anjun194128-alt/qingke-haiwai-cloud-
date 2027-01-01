@@ -1119,6 +1119,7 @@ def collect_12_real_images(
             raw_picks = vj.get("picks") if isinstance(vj, dict) else []
             print(f"[A1-SHEET-{sheet_idx}] cands={len(sheet_items)} approved={len(raw_picks or [])}", flush=True)
             seen_ids: set[int] = set()
+            drop_ent = 0
             for pk in raw_picks or []:
                 if not isinstance(pk, dict):
                     continue
@@ -1135,8 +1136,11 @@ def collect_12_real_images(
                 cand_it = sheet_items[pid - 1]
                 sub_ent_chk = str(pk.get("subject_entity") or "").strip()
                 if not _entity_matches_topic(sub_ent_chk, actual, str(cand_it["cand"].get("title") or ""), core_anchors, event):
+                    drop_ent += 1
                     continue
                 approved_pool.append((cand_it, pk))
+            if drop_ent:
+                print(f"[A1-SHEET-{sheet_idx}-DROP] entity_mismatch={drop_ent}", flush=True)
         except Exception as e:
             print(f"[A1-SHEET-WARN] sheet#{sheet_idx} 批量看图失败: {str(e)[:110]}", flush=True)
 
@@ -1163,20 +1167,25 @@ def collect_12_real_images(
     fam_all_cnt: collections.Counter = collections.Counter()
     max_fam_object = 4
     max_fam_all = max(5, int(want * 0.50))
+    drop_stats = {"dup": 0, "dom_pg": 0, "fam_obj": 0, "fam_all": 0}
     for pass_limit in (1, 2):
         for item, pk in approved_pool:
             if item["md5"] in used_hashes or item["md5"] in used_md5_local or any(hamming(item["dh"], x) <= 28 for x in used_dh_local):
+                drop_stats["dup"] += 1
                 continue
             dom = item["cand"]["domain"]
             pg_u = str(item["cand"].get("page") or "")
             if sel_dom.get(dom, 0) >= pass_limit or (pg_u and sel_page.get(pg_u, 0) >= 2):
+                drop_stats["dom_pg"] += 1
                 continue
             # 段落级配图铁令：禁止同一产品族实物照或单一实体反复占格凑满 12 格
             fam = contract._family_key(str(pk.get("subject_entity") or pk.get("actual") or ""))
             sk_pk = str(pk.get("scene_kind") or "scene_photo")
             if sk_pk == "object_photo" and fam_obj_cnt[fam] >= max_fam_object:
+                drop_stats["fam_obj"] += 1
                 continue
             if fam_all_cnt[fam] >= max_fam_all:
+                drop_stats["fam_all"] += 1
                 continue
             if pg_u:
                 sel_page[pg_u] = sel_page.get(pg_u, 0) + 1
@@ -1190,6 +1199,7 @@ def collect_12_real_images(
                 selected_entries.append((item, pk))
             else:
                 backup_entries.append((item, pk))
+    print(f"[A1-SELECT-STATS] approved={len(approved_pool)} selected={len(selected_entries)} backup={len(backup_entries)} drops={drop_stats}", flush=True)
 
     # 6. 第 2 轮成品拼表复核（_audit_sheet.jpg，1 次视觉 API）：剔除漏网废图并自动替补
     if len(selected_entries) >= 4:
