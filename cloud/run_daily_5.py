@@ -1523,6 +1523,16 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
     if over35:
         g_errs.append(f"para_over_35({len(over35)}段,max={max(over35)})")
 
+    # 6) 审校表/元指令零泄漏硬门禁（防阶段 05/06 表格与补字提示词漏入正文）
+    _plain_a1 = _html_lib.unescape(re.sub(r"<[^>]+>", " ", html_txt))
+    _a1_leak_re = re.compile(
+        r"(\|\s*(?:结构|措辞|节奏|问题类型|修改建议|原句|位置|格式修正|口语化修正|过度解释)|"
+        r"\|\s*删掉|新写内容[（(]|补充约\d+字|审校表|修改清单|建议改为|按要求输出新段落)"
+    )
+    _a1_leaks = _a1_leak_re.findall(_plain_a1)
+    if _a1_leaks or _plain_a1.count("|") >= 6:
+        g_errs.append(f"audit_table_leak(hits={_a1_leaks[:3]},pipes={_plain_a1.count('|')})")
+
     if g_errs:
         print(f"[ARTICLE-GATE BLOCK] {slug}: {g_errs}", flush=True)
         return art_dir, spec, {"pass": False, "reason": "; ".join(g_errs)}
