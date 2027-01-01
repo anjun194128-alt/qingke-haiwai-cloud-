@@ -43,7 +43,7 @@ BAD_DOMAIN = re.compile(
     r"pinterest\.|tiktok\.|douyin\.com|sketchfab\.com|csdn\.net|csdnimg\.cn|geekdaxue\.co|bilibili\.com|hdslb\.com|"
     r"xueqiu\.com|imedao\.com|chiphell\.com|gsmarena\.com|qcc\.com|qichacha\.com|tianyancha\.com|"
     r"taobao\.com|alicdn\.com|1688\.com|jd\.com|360buyimg\.com|pinduoduo\.com|xiaohongshu\.com|xhscdn\.com|"
-    r"people\.com|tmz\.com|eonline\.com|imdb\.com|variety\.com|hollywoodreporter\.com|autohome\.com\.cn|dongchedi\.com|yiche\.com|bitauto\.com)",
+    r"people\.com|tmz\.com|eonline\.com|imdb\.com|variety\.com|hollywoodreporter\.com|autohome\.com\.cn|androidheadlines\.com|pchome\.net|d\.cn|dongchedi\.com|yiche\.com|bitauto\.com)",
     re.I,
 )
 BAD_CAPTION_WORDS = (
@@ -693,7 +693,7 @@ def _extract_strict_kws(subject_terms: list[str], event: str) -> list[str]:
 WATERMARK_OCR_RE = re.compile(
     r"知乎|微博|头条|雪球|CSDN|IT之家|懂车帝|汽车之家|易车|公众号|豆包|AI生成|即梦|可灵|"
     r"视觉中国|摄图|昵图|南方\+|潮新闻|极客之选|极客时间|科技Daily|长江车市|车市|央视|中新网|"
-    r"Getty|Alamy|Shutterstock|gsmarena|chiphell|@[A-Za-z0-9\u4e00-\u9fff_\-]{2,}",
+    r"Getty|Alamy|Shutterstock|gsmarena|chiphell|搜狐号|快传号|PCHOME|新华社|上观|87870|Bilibili|哔哩哔哩|AndroidHeadlines|d\.cn|@[A-Za-z0-9\u4e00-\u9fff_\-]{2,}",
     re.I,
 )
 BAD_SCENE_URL_RE = re.compile(
@@ -718,6 +718,8 @@ def _corner_ocr_watermark(im: Image.Image) -> str:
     # 重点扫右下角与右上角（占中文自媒体/图库水印 95%+），兼顾左下角
     rois = [
         ("BR", im.crop((w - cw, h - ch, w, h))),
+        ("TR", im.crop((w - cw, 0, w, ch))),
+        ("BL", im.crop((0, h - ch, cw, h))),
     ]
     from PIL import ImageOps
     for tag, roi in rois:
