@@ -621,6 +621,7 @@ def select_topics(candidates: list[dict], history_titles: list[str], count: int,
     sys_p = (
         "你是公众号「倾刻海外」主编，严格垂直于**海外一手科技/AI/芯片/创投/出海合规与产品拆解**。"
         "优先从 Hacker News、TechCrunch、The Verge、Ars Technica、MIT Tech Review 选题。"
+        "优先选有明确公司/产品/硬件/发布会/监管文件/界面截图等强视觉实拍场景的具体海外事件；尽量少选纯数学随笔、无具体产品或现场的抽象观点博客（易缺真实本体图）。"
         "严禁选纯国内娱乐/演唱会/辟谣/手机壳配件/国内车企公关稿（如小鹏/华为/淘宝/腾讯停服等，除非直接涉及海外封禁/海外诉讼/全球发布）。"
         "严禁选八卦、刑案、灾难、国内企业负面舆情。只返回严格 JSON。"
     )
@@ -1775,8 +1776,8 @@ def main() -> int:
         print(f"[TOPICS-RECOVERY] 从 {args.topics_file} 加载 {len(topics)}/{len(raw_topics)} 篇未发布有效选题（目标交付 {args.count} 篇）", flush=True)
     else:
         candidates = scan_boards(batch_dir / "records")
-        # 多选候选题（至少 count*2 或 3 题），单篇不过门禁时自动顺延下一题，过一篇入一篇！
-        want_cands = max(args.count * 2, 3)
+        # 多选候选题（至少 count*3 或 6 题），单篇不过门禁时自动顺延下一题，过一篇入一篇！
+        want_cands = max(args.count * 3, 6)
         topics = select_topics(candidates, hist_titles, want_cands, today_str)
         print(f"[TOPICS] 选定候选 {len(topics)} 题（目标交付 {args.count} 篇）", flush=True)
 
