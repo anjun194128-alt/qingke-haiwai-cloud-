@@ -90,9 +90,11 @@ jobs:
 
       - name: 安装中文字体（用于终版海报封面与四格漫画）
         if: steps.check.outputs.skip != 'true'
+        timeout-minutes: 6
         run: |
-          sudo apt-get update -y
-          sudo apt-get install -y fonts-noto-cjk fonts-noto-cjk-extra fonts-liberation tesseract-ocr tesseract-ocr-chi-sim
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=3 install -y -qq fonts-noto-cjk fonts-noto-cjk-extra fonts-liberation tesseract-ocr tesseract-ocr-chi-sim
 
       - name: 安装依赖与 Playwright 浏览器
         if: steps.check.outputs.skip != 'true'
