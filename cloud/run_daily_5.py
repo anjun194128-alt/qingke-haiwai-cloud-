@@ -737,6 +737,73 @@ def _normalize_title_meta_a1(spec: dict) -> None:
     spec["title_candidates"] = cands
 
 
+def _ensure_short_hook_title_a1(spec: dict, topic: dict, recent_titles: list[str] | None = None) -> None:
+    """保证 Acc1 正式标题同时满足 <=28 字符（防手机截断）、命中强钩子信号与普通人/行业利益词、且不堆砌焦虑套话。"""
+    import importlib.util
+    mod_p = AWS_DIR / "check_title_hook.py"
+    spec_m = importlib.util.spec_from_file_location("cth_a1", str(mod_p))
+    cth = importlib.util.module_from_spec(spec_m)
+    spec_m.loader.exec_module(cth)
+
+    def _ok(t: str) -> bool:
+        t = str(t or "").strip()
+        if not (12 <= len(t) <= 28):
+            return False
+        if not cth.title_signals(t) or not cth.BENEFIT_PAT.search(t):
+            return False
+        if any(w in t for w in cth.BANNED_WORDS):
+            return False
+        if sum(1 for w in TITLE_CLICHE_WORDS if w in t) >= 2:
+            return False
+        return True
+
+    cur = re.sub(r"\s+", " ", str(spec.get("title") or "").replace("|", "").replace("\n", "")).strip()
+    if _ok(cur):
+        spec["title"] = cur
+        return
+    print(f"[A1-TITLE-FIX] 标题需优化(len={len(cur)} sig={cth.title_signals(cur)} ben={bool(cth.BENEFIT_PAT.search(cur))}): {cur}", flush=True)
+    for t_try in range(3):
+        try:
+            obj = extract_json(call_llm(
+                "你是「倾刻海外」主编，只负责把科技商业文章标题压成手机端不截断、有强信息钩子的高点击短标题。只输出严格 JSON。",
+                f"当前标题：{cur}\n事件：{topic.get('event', '')}\n\n"
+                "请改写为 **16–25 个字符**（Python len() 计法：英文字母/数字/标点各算 1，绝不超过 27）的硬核短标题：\n"
+                "1. 必须包含至少 1 个强钩子（具体数字如 2.66T/3亿/50%，或明确反差「却/反而」，或冲突词「禁/暴涨/封/拆」）；\n"
+                "2. 必须包含至少 1 个具体受众/利益词（如 老板/开发者/企业/团队/用户/成本/月薪/买单/溢价/开源/实测/涨价/省钱）；\n"
+                "3. 严禁焦虑套话堆砌（禁「别被/别跟风/饭碗/钱包/韭菜/冤大头/算清这笔账/这笔账」）；\n"
+                "4. 禁空泛大词（重塑/赋能/重磅/震撼/深度解析/颠覆认知/速看/必看）。\n"
+                '输出：{"title":"优化后的短标题"}',
+                expect_json=True,
+                temperature=0.35,
+            ))
+            nt = re.sub(r"\s+", " ", str((obj or {}).get("title") or "").replace("|", "").replace("\n", "")).strip()
+            if _ok(nt):
+                print(f"[A1-TITLE-FIX OK] try={t_try + 1} len={len(nt)}: {nt}", flush=True)
+                spec["title"] = nt
+                return
+            if 12 <= len(nt) <= 28:
+                cur = nt
+        except Exception as exc:
+            print(f"[A1-TITLE-FIX WARN] try={t_try + 1}: {str(exc)[:80]}", flush=True)
+    # 兜底：从候选标题剥离【式N】挑第一条合格短标题
+    for cand in (spec.get("title_candidates") or []):
+        ct = re.sub(r"^【式\d+】\s*", "", str(cand or "")).strip()
+        if _ok(ct):
+            print(f"[A1-TITLE-FIX FALLBACK-CAND] len={len(ct)}: {ct}", flush=True)
+            spec["title"] = ct
+            return
+    # 安全子句截断
+    if len(cur) > 28:
+        for sep in ("：", "，", "；", "！", "？"):
+            pos = cur.find(sep)
+            if 12 <= pos <= 28:
+                spec["title"] = cur[:pos].strip()
+                return
+        spec["title"] = cur[:28].rstrip("，。！？：；、 ").strip()
+    else:
+        spec["title"] = cur
+
+
 def draft_article_spec(topic: dict, today_str: str, style_idx: int = 0, feedback: str = "", recent_titles: list[str] | None = None) -> dict:
     opening_guide = OPENING_STYLES[style_idx % len(OPENING_STYLES)]
     hl_style = HEADLINE_STYLES[style_idx % len(HEADLINE_STYLES)]
@@ -1520,6 +1587,7 @@ def process_one_article(batch_dir: Path, topic: dict, today_str: str, used_hashe
         spec["title"] = new_title
         spec["article_md"] = new_md
         _normalize_title_meta_a1(spec)
+        _ensure_short_hook_title_a1(spec, topic, recent_titles=recent_titles)
         (art_dir / "article.md").write_text(spec["article_md"].strip() + "\n", encoding="utf-8")
         meta = {
             "title": spec["title"],

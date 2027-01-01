@@ -146,7 +146,8 @@ def pixel_quality_issues(img: Image.Image) -> list[str]:
     dark_f = sum(1 for p in px if p <= 24) / len(px)
     white_f = sum(1 for p in px if p >= 248) / len(px)
     ink_f = sum(1 for p in px if p < 210) / len(px)
-    if dark_f >= 0.55:
+    # 留 7% 安全裕量，防止 96x96 缩略图 0.52 在原图存盘后被 check_image_dup_quality.py(0.55) 拦下
+    if dark_f >= 0.48:
         issues.append(f"近黑占比过高({dark_f:.1%})")
     if white_f >= 0.88:
         issues.append(f"近白占比过高({white_f:.1%})")
